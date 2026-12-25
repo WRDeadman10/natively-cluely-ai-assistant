@@ -16,6 +16,7 @@
 // (never a false "verified", never an un-consented send).
 
 import type { TestCase, RunResult, VerifyLanguage } from './types';
+import { onDeviceOnly } from '../../services/onDevice/policy';
 
 /** Languages routed to the cloud backend (everything not locally runnable). */
 // Languages routed to the cloud backend = those NOT runnable locally. C++/Java
@@ -36,7 +37,7 @@ const DEFAULT_PISTON_URL = 'https://emkc.org/api/v2/piston';
  */
 export const cloudExecutionEnabled = (): boolean => {
   try {
-    if (process.env.NATIVELY_CODE_EXECUTION_CLOUD !== 'true') return false;
+    if (process.env.NATIVELY_CODE_EXECUTION_CLOUD !== 'true' || onDeviceOnly()) return false;
     // Honor an explicit scope denial if SettingsManager is available.
     const { SettingsManager } = require('../../services/SettingsManager');
     const policy = SettingsManager.getInstance().get('providerDataScopes');

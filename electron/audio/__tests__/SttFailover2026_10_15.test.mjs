@@ -237,7 +237,9 @@ test('main wires it on both channels, never on an auth error, and keeps gap reco
     assert.match(main, /onTranscript: \(seg, id\) => onSegment\(/);
     const onSegment = main.slice(main.indexOf('const onSegment = '), main.indexOf('this._sttFailover[gapSource]?.stop();'));
     assert.match(onSegment, /this\.sttGap\.onTranscript\(gapSource, segment\.text, segment\.isFinal\)/);
-    assert.match(onSegment, /sttProvider: sttId/);
+    // The rest is shared with practice interviews, and still says whose words they are.
+    assert.match(onSegment, /this\.ingestSegment\(speaker, segment, sttId\)/);
+    assert.match(main, /private ingestSegment\([\s\S]*?sttProvider: sttId/);
     // Every teardown of the provider ends its stand-in.
     assert.match(main, /\(stt as any\)\.stop = \(\) => \{\s*failover\.stop\(\);[\s\S]{0,400}?return rawStop\(\);/);
 });

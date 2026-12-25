@@ -32,6 +32,8 @@
 //   • `vision_only` is an explicit "do not answer without the screenshot", so it
 //     upgrades any drop into a block.
 
+import { onDeviceOnly, ON_DEVICE_SCREENSHOT_MESSAGE } from '../services/onDevice/policy';
+
 export type ScreenUnderstandingMode = 'vision_first' | 'vision_only' | 'private_vision';
 
 export const SCREEN_UNDERSTANDING_MODES: readonly ScreenUnderstandingMode[] = [
@@ -99,7 +101,8 @@ export function resolveVisionPolicy(input: VisionPolicyInputs): VisionDecision {
       action: 'local_only',
       whenLocalUnavailable: 'block',
       reason: 'private_vision',
-      message: PRIVATE_VISION_NO_LOCAL_MESSAGE,
+      // The switch that is really in the way, when it is the app-wide one.
+      message: onDeviceOnly() ? ON_DEVICE_SCREENSHOT_MESSAGE : PRIVATE_VISION_NO_LOCAL_MESSAGE,
     };
   }
 

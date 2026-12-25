@@ -4,7 +4,7 @@
 
 import { SPEECH_FAILURE_CAUSES, SPEECH_ROUTES } from './funnelCatalog.mjs'
 
-const LOCAL = new Set(['local-whisper', 'apple-speech'])
+const LOCAL = new Set(['local-whisper', 'local-server', 'apple-speech'])
 
 /** The CredentialsManager speech provider id → natively / own / local / none. */
 export function speechRoute(provider) {

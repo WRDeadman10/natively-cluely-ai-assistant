@@ -293,6 +293,17 @@ export const LIVE_DEFAULT_PROVIDER_TOTAL_HARD_TIMEOUT_MS = LIVE_PROVIDER_FIRST_U
  */
 export const LIVE_LOCAL_TOTAL_HARD_TIMEOUT_MS = 30000;
 /**
+ * A screenshot read by a model on this computer. The first one of a session
+ * loads the image encoder and then encodes a full screen: with qwen3.5:9b that
+ * passed 20 s while Ollama was still working (2026-12-25), the attempt was
+ * cancelled, the retry started the same encoding over, and the outer 30 s ended
+ * both. Later screenshots take about 7 s. So: one attempt with room to finish,
+ * no cancel-and-retry of the same model (StreamProvider.retryOnTimeout), and an
+ * outer ceiling just above it, so the chain's own message is the one shown.
+ */
+export const LOCAL_VISION_FIRST_TOKEN_MS = 60000;
+export const LIVE_LOCAL_VISION_TOTAL_HARD_TIMEOUT_MS = LOCAL_VISION_FIRST_TOKEN_MS + 5000;
+/**
  * After the first useful token has streamed, a long answer (coding scaffold +
  * sections) may legitimately keep flowing — we only abort on a genuine
  * inter-token STALL, never a wall-clock cap, so healthy long answers are never
@@ -642,11 +653,14 @@ export function totalHardTimeoutMs(opts: {
    * the transport, not guessed, so measurement has nothing to correct.
    */
   observedUserEndpointLatency?: ObservedLatency | null;
+  /** The selected model reads the screenshot on this computer (llmHelper.readsImagesLocally()). */
+  readsImagesLocally?: boolean;
 }): number {
   // ROUTE TABLE, most-specific first. Each number exists because something in
   // THAT route's request path justifies it; none of them is a general default:
   //
-  //   local            30000  cold weight load precedes the first token
+  //   local vision     65000  this computer encodes the picture itself
+  //   local           30000  cold weight load precedes the first token
   //   vision           20000  image encode + multimodal prefill (measured 11.6s tail)
   //   server cascade   13000  natively-api's 10s provider cutover + 3s
   //   user endpoint    15000  a gateway we have not measured YET — adaptive once
@@ -660,6 +674,7 @@ export function totalHardTimeoutMs(opts: {
   // EXPLICIT branch rather than the fallthrough: 13000 was reaching the default
   // providers only because they shared its `return`, which is the same silent
   // inheritance that put it on vision turns.
+  if (opts.isVisionTurn && opts.readsImagesLocally) return LIVE_LOCAL_VISION_TOTAL_HARD_TIMEOUT_MS;
   if (opts.isLocal) return LIVE_LOCAL_TOTAL_HARD_TIMEOUT_MS;
   if (opts.isVisionTurn && !opts.viaServerCascade) return LIVE_VISION_TOTAL_HARD_TIMEOUT_MS;
   if (opts.viaServerCascade) return LIVE_TOTAL_HARD_TIMEOUT_MS;

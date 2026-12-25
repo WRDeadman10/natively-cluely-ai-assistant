@@ -977,7 +977,7 @@ describe('a model on this device is sent the design and what was said', async ()
 
   test('the engine says which model answers, and the V3 composer asks the same question', () => {
     const engine = fs.readFileSync(path.join(root, 'electron/IntelligenceEngine.ts'), 'utf8');
-    assert.match(engine, /registerOnDeviceModelProbe\(\(\) => this\.llmHelper\.isUsingOllama\?\.\(\) === true\)/);
+    assert.match(engine, /registerOnDeviceModelProbe\(\(\) => this\.llmHelper\.answersOnThisComputer\?\.\(\) === true\)/);
     const bridge = fs.readFileSync(path.join(root, 'electron/context-intelligence/orchestration/engine-bridge.ts'), 'utf8');
     assert.match(bridge, /const diagramDesignAllowed = Boolean\(input\.diagramTurn\?\.activeDesignBlock\) && \(answeredOnThisDevice\(\) \|\| !isScopeDenied\('transcript', scopePolicy\)\);/);
   });

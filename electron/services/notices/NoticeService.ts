@@ -448,8 +448,8 @@ export class NoticeService {
       const key = cm.getNativelyApiKey() || null;
       const trial = cm.getTrialToken?.() || null;
       let ownKeys = false;
-      // the same stored provider fields Settings → AI providers shows; the Natively key is not one of them
-      try { ownKeys = hasOwnAiKey(cm.getAllCredentials() as unknown as Record<string, unknown>); } catch { ownKeys = false; }
+      // the same provider fields Settings → AI providers shows; the Natively key is not one of them
+      try { ownKeys = hasOwnAiKey(cm.getCredentialsForOwnKeyCheck() as unknown as Record<string, unknown>); } catch { ownKeys = false; }
       return { key, trial, ownKeys };
     } catch {
       return { key: null, trial: null, ownKeys: false };

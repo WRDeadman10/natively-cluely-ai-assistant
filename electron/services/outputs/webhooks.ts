@@ -25,6 +25,7 @@ import { ConnectionError, errorKindOf, httpRequest, type FetchLike } from './htt
 import { notesToMarkdown, type NotesDocument } from './notesDocument';
 import { loadSecretJson, saveSecretJson } from '../calendar/providers/secureFile';
 import { checkAllowed } from './connectorAccess';
+import { ON_DEVICE_SEND_MESSAGE } from '../onDevice/policy';
 
 export const WEBHOOKS_FILE = 'webhooks.enc';
 export const MAX_WEBHOOKS = 20;
@@ -274,6 +275,7 @@ export function describeDeliveryFailure(kind: ConnectionErrorKind, name: string,
             ? `These notes are too large to send to ${name}. Turn off the transcript for this webhook.`
             : `These notes are too large to send to ${name}.`;
         case 'invalid_input': return `${name} did not accept the delivery.`;
+        case 'on_device': return ON_DEVICE_SEND_MESSAGE;
         default: return `Something went wrong sending to ${name}.`;
     }
 }

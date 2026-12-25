@@ -17,6 +17,7 @@ export type DictationNoticeKind =
     | 'no-provider'
     | 'mic-failed'
     | 'transcribe-failed'
+    | 'on-device'
     | 'busy';
 
 export interface DictationNotice {
@@ -68,6 +69,8 @@ export function dictationNotice(kind: DictationNoticeKind, platform: string, acc
             return { title: 'Couldn\'t use your microphone', body: 'Check the microphone in Settings › Audio and that Natively may use it.' };
         case 'transcribe-failed':
             return { title: 'Couldn\'t transcribe that', body: 'Your speech provider didn\'t answer. Check it in Settings › Audio.' };
+        case 'on-device':
+            return { title: 'Everything stays on this computer', body: 'Your speech provider runs in the cloud, so nothing was sent. Choose Local Models in Settings › Audio.' };
         case 'busy':
             return { title: 'Still working on the last one', body: 'Your text will be on the clipboard in a moment.' };
     }

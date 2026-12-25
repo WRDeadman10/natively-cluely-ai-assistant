@@ -15,6 +15,7 @@ import { isBundledLocalModelId } from './bundledLocalEmbedding';
 import type { AppAPIConfig } from './EmbeddingProviderResolver';
 import { TRIAL_SENTINEL_KEY } from '../config/constants';
 import { findEmbeddingCatalogModel } from './embeddingModelCatalog';
+import { onDeviceOnly } from '../services/onDevice/policy';
 
 /**
  * The credential reads buildEmbeddingConfig needs. Injectable because esbuild
@@ -226,7 +227,12 @@ export function buildEmbeddingConfig(overrides: Partial<EmbeddingConfigSources> 
     } catch { return null; }
   })();
   const providerDataScopes = (() => {
-    try { return settings?.get('providerDataScopes'); } catch { return undefined; }
+    try {
+      const scopes = settings?.get('providerDataScopes');
+      // The on-device switch counts as the embeddings scope denied, so turning it
+      // on or off reads as a changed config and the provider is chosen again.
+      return onDeviceOnly() ? { ...(scopes ?? {}), embeddings: false } : scopes;
+    } catch { return undefined; }
   })();
 
   // User-chosen embedding model. Only Ollama is user-selectable today; the other

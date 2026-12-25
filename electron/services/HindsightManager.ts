@@ -32,6 +32,7 @@
 
 import type { HindsightConfig } from '../intelligence/memory/HindsightClientAdapter';
 import type { ChildProcess } from 'child_process';
+import { onDeviceOnly } from './onDevice/policy';
 
 interface SettingsLike {
   get(key: string): unknown;
@@ -174,6 +175,9 @@ export class HindsightManager {
    * (packaged app). Returns null when no baseUrl is configured (→ feature off).
    */
   getHindsightConfig(): HindsightConfig | null {
+    // The memory server is a program of its own that sends what it is given to a
+    // hosted model with the user's keys, even when it runs on this computer.
+    if (onDeviceOnly()) return null;
     try {
       const s = this.settings();
       // Explicit opt-out wins over everything else. A user who has flipped the "Don't use

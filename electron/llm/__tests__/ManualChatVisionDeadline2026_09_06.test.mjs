@@ -21,7 +21,7 @@ describe('manual chat screenshot deadline', () => {
     const i = ipc.indexOf('isUsefulYet: () => manualFirstUseful');
     assert.ok(i > 0, 'manual-chat race site not found');
     const site = ipc.slice(Math.max(0, i - 900), i);
-    assert.ok(/\(imagePaths\?\.length \?\? 0\) > 0\s*\?\s*totalHardTimeoutMs\(\{ isLocal: usingLocalLlm, isVisionTurn: true, viaServerCascade \}\)/.test(site),
+    assert.ok(/\(imagePaths\?\.length \?\? 0\) > 0\s*\?\s*totalHardTimeoutMs\(\{ isLocal: usingLocalLlm, isVisionTurn: true, viaServerCascade, readsImagesLocally: answerLlm\.readsImagesLocally\?\.\(\) === true \}\)/.test(site),
       'vision turns must take totalHardTimeoutMs({ isVisionTurn: true })');
     // Prefix match, not the whole argument list. The property this test is named
     // for is "a non-vision turn takes the ANSWER-TYPE deadline, not the vision

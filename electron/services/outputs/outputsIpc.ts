@@ -20,7 +20,8 @@ import { nativelyApiBase } from '../nativelyApiBase';
 import { observeMeetingDeletes } from '../../db/meetingDeleteObservers';
 import { buildNotesDocument, type NotesDocument } from './notesDocument';
 import { buildNotesHtml } from './htmlExport';
-import { NOTES_EXPORT_FILTERS, defaultExportPath, notesFileStem, withExportExtension, type NotesExportFormat } from './exportFiles';
+import { NOTES_EXPORT_FILTERS, defaultExportPath, exportDialogTitle, notesFileStem, withExportExtension, type NotesExportFormat } from './exportFiles';
+import { buildTranscriptFile, isTranscriptFormat, spokenLines, transcriptAnswers } from './transcriptExport';
 import { ConnectionError, describeConnectionError, errorKindOf } from './httpRequest';
 import { connectWithBrowser, currentToken, isOAuthConnector, oauthServices, reconnectMessage, withCurrentToken } from './connectorOAuth';
 import { connectorsDelivery, registerConnectorsDeliveryIpc } from './connectorsDeliveryIpc';
@@ -148,11 +149,18 @@ function selfIdentity(): { name?: string; email?: string } {
     }
 }
 
-function loadDoc(meetingId: unknown): NotesDocument | null {
+function loadMeeting(meetingId: unknown): any | null {
     if (typeof meetingId !== 'string' || !meetingId || meetingId.length > 200) return null;
-    const m = db().getMeetingDetails(meetingId);
-    if (!m) return null;
+    return db().getMeetingDetails(meetingId) ?? null;
+}
+
+function meetingDoc(m: any): NotesDocument {
     return buildNotesDocument(m, { selfName: selfIdentity().name, locale: app.getLocale?.() || 'en-US' });
+}
+
+function loadDoc(meetingId: unknown): NotesDocument | null {
+    const m = loadMeeting(meetingId);
+    return m ? meetingDoc(m) : null;
 }
 
 // ── Share links ──────────────────────────────────────────────────────────
@@ -242,7 +250,7 @@ function notesTextOf(m: any): string {
 // ── Saving files ─────────────────────────────────────────────────────────
 
 async function saveExport(appState: AppState, event: any, doc: NotesDocument, format: NotesExportFormat, bytes: Buffer | string): Promise<OutputResult & { canceled?: boolean; fileName?: string }> {
-    const stem = notesFileStem(doc.title, doc.dateIso);
+    const stem = `${notesFileStem(doc.title, doc.dateIso)}${isTranscriptFormat(format) ? ' transcript' : ''}`;
     const downloads = app.getPath('downloads');
     try {
         if (nativePromptsBlocked(() => appState.getUndetectable())) {
@@ -260,7 +268,7 @@ async function saveExport(appState: AppState, event: any, doc: NotesDocument, fo
             }
         }
         const options = {
-            title: format === 'pdf' ? 'Export notes as PDF' : 'Share notes as a file',
+            title: exportDialogTitle(format),
             defaultPath: defaultExportPath(process.platform, downloads, stem, format),
             filters: [NOTES_EXPORT_FILTERS[format]],
         };
@@ -466,6 +474,25 @@ export function registerOutputsIpc(
         } catch (err: any) {
             console.warn('[Outputs] PDF render failed:', err?.message || 'unknown');
             return { ok: false, kind: 'unknown', message: 'The PDF could not be made. Try again.' };
+        }
+    }));
+
+    // The transcript as a file. It holds other people's words: saved only when asked, and only to disk.
+    safeHandle('outputs:export-transcript', guard(FORBIDDEN, async (event, meetingId: unknown, opts: any) => {
+        const format: unknown = opts?.format;
+        if (!isTranscriptFormat(format)) return { ok: false, kind: 'invalid_input', message: 'Pick Markdown or plain text.' };
+        try {
+            const meeting = loadMeeting(meetingId);
+            if (!meeting) return NO_MEETING;
+            const doc = meetingDoc(spokenLines(meeting));
+            if (!doc.transcript.length) return { ok: false, kind: 'invalid_input', message: 'This meeting has no transcript to save.' };
+            const answers = opts?.includeAnswers === true ? transcriptAnswers(meeting) : [];
+            const res = await saveExport(appState, event, doc, format, buildTranscriptFile(doc, format, answers));
+            if (!res.ok || opts?.includeAnswers !== true || answers.length) return res;
+            return { ...res, message: `${res.message ?? `Saved as ${res.fileName}.`} This meeting has no questions and answers, so only the transcript is in it.` };
+        } catch (err: any) {
+            console.warn('[Outputs] transcript export failed:', err?.code || 'build failed');
+            return { ok: false, kind: 'unknown', message: 'The transcript could not be saved. Try again.' };
         }
     }));
 

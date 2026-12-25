@@ -1,6 +1,7 @@
 import { app } from 'electron';
 import fs from 'fs';
 import path from 'path';
+import { onDeviceOnly } from './onDevice/policy';
 
 export interface AppSettings {
     /** The Pro mode a Pro pack's provider rule switched off (2026-11-16): put
@@ -66,6 +67,14 @@ export interface AppSettings {
     // produced only by the What-to-Answer hotkey, exactly as before. The
     // trigger itself lives in AppState.scheduleAutoAnswer().
     autoAnswerEnabled?: boolean;
+    /** Builds without premium/ only (handsFreeAnswers.ts). Unset = on. */
+    handsFreeAnswers?: boolean;
+    /** Answer from the points in <userData>/answer-bank.json (services/answerBank). Unset = on; no file, no effect. */
+    answerBank?: boolean;
+    /** "Keep everything on this computer" (services/onDevice). Unset = off. Change it only through OnDeviceMode, which applies it. */
+    onDeviceOnly?: boolean;
+    /** What a one-click fix of that switch replaced, put back when it is turned off (services/onDevice/index.ts). */
+    onDeviceReplaced?: { model?: { from: string; to: string }; speech?: { from: string; to: string } } | null;
     /** The Auto Answer offer card waiting to show (autoAnswerOffer.ts): 'paid' after a key or licence, 'free' after choosing own keys. */
     autoAnswerOfferPending?: 'paid' | 'free' | null;
     /** Fingerprint of the last Natively API key the server accepted: any plan counts as paid for Auto Answer (autoAnswerOffer.ts). */
@@ -210,6 +219,10 @@ export interface AppSettings {
     // coding-only / high-confidence-only gate, never the sensitive floor.
     browserExperimentalFullPageCapture?: boolean; // default false (experimental)
     localWhisperModel?: string;
+    /** Speech provider 'local-server': the user's own speech server on this
+     *  computer (utils/localServerUrl.ts checks both). Unset = the defaults. */
+    localSpeechServerUrl?: string;
+    localSpeechServerModel?: string;
     /** The user's dictionary: names and words the transcript should spell
      *  right (audio/userDictionary.ts). At most 100, cleaned on save. */
     userDictionary?: string[];
@@ -355,6 +368,10 @@ export interface AppSettings {
     /** Settings › Overlay › Answer length (llm/answerLength.ts). Absent = Smart.
      *  Shorter and Longer apply only with Pro or a trial. */
     answerLength?: 'shorter' | 'smart' | 'longer';
+    /** Settings › Interview › How answers are written (services/answerStyle). Absent = off, prompts unchanged. */
+    answerFormat?: 'off' | 'bullets' | 'script' | 'bullets-script';
+    answerTone?: 'off' | 'formal' | 'casual' | 'simple';
+    starAnswers?: boolean;
     // When true (default) and the active mode is a technical / coding interview, prefer
     // direct vision LLM over structured-extract-then-answer for lowest latency.
     technicalInterviewVisionFirst?: boolean;
@@ -534,6 +551,8 @@ export class SettingsManager {
     // Resolved screen-understanding mode with default and runtime validation.
     // Use this instead of get('screenUnderstandingMode') from callers so the default applies consistently.
     public getScreenUnderstandingMode(): ScreenUnderstandingMode {
+        // "Keep everything on this computer" includes screenshots; the stored choice waits for it to be off.
+        if (onDeviceOnly()) return 'private_vision';
         const stored = this.settings.screenUnderstandingMode;
         if (stored && (VALID_SCREEN_UNDERSTANDING_MODES as readonly string[]).includes(stored)) {
             return stored;

@@ -28,6 +28,7 @@ export type SttErrorCategoryId =
     | 'session_conflict'
     | 'secure_connection_blocked'
     | 'local_model'
+    | 'local_server'
     | 'provider_error';
 
 /**
@@ -51,6 +52,9 @@ const SECURE_CONNECTION_BLOCKED = [
     'cert_has_expired',
 ];
 
+/** The on-device switch refused a cloud speech provider (ON_DEVICE_PREFIX in electron/services/onDevice/policy.ts). */
+const refusedOnDevice = (lower: string): boolean => lower.trimStart().startsWith('"keep everything on this computer" is on, so ');
+
 /**
  * Why an on-device model (LocalWhisperSTT) could not transcribe, read from the
  * messages it raises (LocalWhisperSTT.ts, whisper/loadFailure.ts,
@@ -68,6 +72,7 @@ function localModelCause(lower: string): 'memory' | 'download' | 'model' | 'slow
     // LocalWhisperSTT's "behind" message names no "local" anything: "Transcription
     // is 34 seconds behind: this model is too slow for this computer. …"
     if (lower.includes('too slow for this computer')) return 'slow';
+    if (refusedOnDevice(lower)) return null;
     const isLocal = lower.includes('local stt')
         || lower.includes('local model')
         || lower.includes('local speech model')
@@ -79,7 +84,27 @@ function localModelCause(lower: string): 'memory' | 'download' | 'model' | 'slow
     return 'model';
 }
 
-const LOCAL_MEMORY_ADVICE = 'Close other apps, or choose a smaller local model in Settings → Audio.';
+/**
+ * Why the user's own speech server (LocalServerSTT) gave no text, from its fixed
+ * messages, which main may put words in front of. Null for anything else.
+ *   'off'    nothing answers at the address
+ *   'setup'  it answers, but not to this request: address, model name or a key
+ *   'fault'  it is slow or broken
+ */
+function localServerCause(lower: string): 'off' | 'setup' | 'fault' | null {
+    if (!lower.includes('local speech server')) return null;
+    if (lower.includes('not running')) return 'off';
+    return lower.includes('took too long') || lower.includes('reported a fault') ? 'fault' : 'setup';
+}
+
+/** The overlay's banner says the same three sentences (NativelyInterface.tsx, i18n.sttStatus.ts). */
+const LOCAL_SERVER_CATEGORIES: Record<'off' | 'setup' | 'fault', { title: string; body: string }> = {
+    off: { title: 'Speech Server Not Running', body: 'Your local speech server is not answering. Start it and transcription comes back by itself.' },
+    setup: { title: 'Speech Server Refused', body: 'Your local speech server does not accept the request. Check its address and model name in Settings → Audio, and that it asks for no key.' },
+    fault: { title: 'Speech Server Fault', body: 'Your local speech server is too slow or has a fault. Look at its own window. Natively keeps trying.' },
+};
+
+const LOCAL_MEMORY_ADVICE ='Close other apps, or choose a smaller local model in Settings → Audio.';
 const LOCAL_DOWNLOAD_BODY = 'The local model has not finished downloading. Check your internet connection, or choose a cloud provider in Settings → Audio.';
 const LOCAL_MODEL_BODY = 'The local speech model stopped. Restart the meeting, or choose another local model or a cloud provider in Settings → Audio.';
 const LOCAL_SLOW_BODY = 'This local model is too slow for this computer, so text arrives later and later. Choose a lighter local model in Settings → Audio.';
@@ -114,6 +139,13 @@ export function categorizeSttError(rawError: string): SttErrorCategory {
         return { title: 'Key Missing', body: rawError.trim(), category: 'auth' };
     }
 
+    // 0a2. "Keep everything on this computer" refused a cloud speech provider
+    // (electron/services/onDevice/policy.ts onDeviceSpeechMessage). Before 0b:
+    // it tells the user to choose Local Models, and nothing local failed.
+    if (refusedOnDevice(lower)) {
+        return { title: 'Kept On This Computer', body: rawError.trim(), category: 'invalid_config' };
+    }
+
     // 0b. An on-device model that could not run. Before everything else: its
     // messages mention downloads, connections and "unavailable", and none of
     // that is a provider or a key.
@@ -146,6 +178,10 @@ export function categorizeSttError(rawError: string): SttErrorCategory {
         }
         return { title: 'Local Model Stopped', body: LOCAL_MODEL_BODY, category: 'local_model' };
     }
+
+    // 0c. The user's own speech server on this computer: no key, no internet.
+    const server = localServerCause(lower);
+    if (server) return { ...LOCAL_SERVER_CATEGORIES[server], category: 'local_server' };
 
     // 1. Authentication errors — immediately fatal
     if (
@@ -347,11 +383,15 @@ export function categorizeSttError(rawError: string): SttErrorCategory {
 /**
  * Why the transcription service cannot be reached, when the errors say so:
  * 'secure-connection' when a certificate was rejected (antivirus or network
- * interception), 'unreachable' when the connection never got through.
+ * interception), 'unreachable' when the connection never got through, and
+ * 'local-server-…' for the user's own speech server on this computer.
  * Null for everything else (keys, quota, provider faults), where the advice
  * stays "check your provider and its key".
  */
-export function sttConnectionCause(rawErrors: ReadonlyArray<string>): 'secure-connection' | 'unreachable' | null {
+export function sttConnectionCause(rawErrors: ReadonlyArray<string>): 'secure-connection' | 'unreachable' | 'local-server-off' | 'local-server-setup' | 'local-server-fault' | 'on-device' | null {
+    if (rawErrors.some((raw) => refusedOnDevice((raw || '').toLowerCase()))) return 'on-device';
+    const server = rawErrors.map((raw) => localServerCause((raw || '').toLowerCase())).find(Boolean);
+    if (server) return `local-server-${server}`;
     const categories = rawErrors.filter(Boolean).map((raw) => categorizeSttError(raw).category);
     if (categories.includes('secure_connection_blocked')) return 'secure-connection';
     if (categories.includes('connection_lost') || categories.includes('timed_out')) return 'unreachable';

@@ -103,7 +103,8 @@ export class AssistService {
   private meetings(days: number): AssistMeeting[] {
     try {
       const rows = this.deps.loadMeetings(this.now() - days * DAY_MS);
-      return Array.isArray(rows) ? rows : [];
+      // A practice interview (services/practice) is no meeting: it made a call before it "back to back".
+      return Array.isArray(rows) ? rows.filter((m) => !m?.detailedSummary?.practice) : [];
     } catch {
       return [];
     }

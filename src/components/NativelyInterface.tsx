@@ -10,6 +10,7 @@ import {
   Clock,
   Sparkles,
   Crop,
+  FileText,
   Globe,
   HelpCircle,
   History,
@@ -355,10 +356,11 @@ import {
   type DirectAssistFallbackHop,
   type DirectAssistFallbackNotice,
 } from '../lib/directAssistFailure.mjs';
-import { addAttachment, revealsOverlay, withoutFormulaImages } from '../lib/attachmentTray.mjs';
+import { addAttachment, revealsOverlay, withoutFormulaImages, withoutSent } from '../lib/attachmentTray.mjs';
 import { createPendingScreenshots } from '../lib/pendingScreenshots.mjs';
 import { runActiveWindowShot } from '../lib/activeWindowShot.mjs';
 import { imageFilesFromDrop, overlayPasteAction } from '../lib/overlayImageDrop.mjs';
+import { documentFilesFromDrop } from '../lib/overlayDocuments.mjs';
 import { shouldSkipLiveRagForChatFollowUp, spokenTurnAsksAboutMeeting } from '../lib/liveRagFollowUpGate.mjs';
 import {
   applyFirstStreamingToken,
@@ -472,14 +474,19 @@ import { ChatHintLine, ChatNoteLine, DirectAssistNotice } from './ui/DirectAssis
 import RollingTranscript from './ui/RollingTranscript';
 import SwapText from './ui/SwapText';
 import ScreenshotTray from './overlay/ScreenshotTray';
+import DocumentTray from './overlay/DocumentTray';
+import { useAttachedDocuments, type AttachedDocument } from './overlay/useAttachedDocuments';
 import ChromeFold from './overlay/ChromeFold';
 import { useOverlayTrial } from './overlay/useOverlayTrial';
 import { TrialChip, TrialNoticeBanner } from './overlay/TrialNotice';
 import { AutoStopNoticeBanner, useMeetingAutoStopNotice } from './overlay/AutoStopNotice';
 import { useAmbientChatMeeting } from './overlay/AmbientChatNotice';
+import { PracticeBar } from './practice/PracticeBar';
+import { usePractice } from './practice/usePractice';
 import { LastTimeRecapBanner, useLastTimeRecap } from './overlay/LastTimeRecapNotice';
 import type { LiveHelperAction } from '../types/assist';
 import { useMeetingMute } from './overlay/useMeetingMute';
+import { useOnDeviceOnly } from './overlay/useOnDeviceOnly';
 import { HeroGlassButton } from './overlay/heroGlass/HeroGlassButton';
 
 // PERF: hoisted plugin arrays. ReactMarkdown receives `remarkPlugins` and
@@ -603,6 +610,8 @@ interface Message {
   // the card, mirroring the "Screenshot attached" label — without it the pill
   // vanishes on use and nothing in the chat shows which page fed the answer.
   pageContext?: { title?: string; url?: string };
+  // Names of the documents that went with this question.
+  documentNames?: string[];
   // Field names Direct Assist dropped to fit the model's context window (e.g.
   // "referenceContext", "meetingTranscript") — never user content, just the
   // name. Renders a small "context trimmed" notice on the question card so an
@@ -674,6 +683,8 @@ interface ActiveDirectAssistRequest {
   /** Retained for the history write below, which runs after the tray is
    *  cleared and so cannot read the attachments back off component state. */
   imagePaths: string[];
+  /** Documents that went with this request; settled when it ends. */
+  documents: AttachedDocument[];
   placeholderId: string;
   /** The user-role question card this request answers, so a 'start' event's
    *  trimmedFields can be stamped onto the right card. */
@@ -1400,6 +1411,12 @@ const MessageRow = React.memo(
                 );
               })()
             )}
+            {msg.role === 'user' && msg.documentNames?.length ? (
+              <div className={`flex items-center gap-1 text-[10px] opacity-70 mb-1 border-b pb-1 ${isLightTheme ? 'border-black/10' : 'border-white/10'}`}>
+                <FileText className="w-2.5 h-2.5 flex-shrink-0" aria-hidden="true" />
+                <span className="truncate max-w-[260px]">{t('Document attached')} · {msg.documentNames.join(', ')}</span>
+              </div>
+            ) : null}
             {/* Correction header: this message fixes an earlier wrong answer. */}
             {msg.role === 'system' && msg.isCorrection && (
               <div className="flex items-center gap-1.5 mb-1.5 text-[11px] font-medium text-amber-500">
@@ -1511,6 +1528,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   const autoStop = useMeetingAutoStopNotice();
   // Ambient AI Chat: this meeting captures no audio (overlay/AmbientChatNotice.tsx).
   const ambientChat = useAmbientChatMeeting();
+  // The practice interview running in this overlay, if any (practice/PracticeBar.tsx).
+  const practice = usePractice();
   // Such a meeting says so from its start ("Mic is off"). ✕ hides it until the
   // mic button is pressed; it drops when the meeting gets audio (main clears
   // ambientChat.on), and the next audio-less meeting shows it again.
@@ -1523,6 +1542,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   const lastTime = useLastTimeRecap();
   // Muted in Zoom / Teams / Meet: the mic is transcribed as silence (main: MeetingMuteSync).
   const meetingMute = useMeetingMute();
+  // "Keep everything on this computer" (Settings › General): a small pill says so.
+  const onDeviceOnly = useOnDeviceOnly();
   const [inputValue, setInputValue] = useState('');
   // Latest committed value, for the mount-only stealth key listener's copy/cut.
   const inputValueRef = useRef('');
@@ -1594,6 +1615,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   // The notes window (`?window=notes`) is open: the Notes button shows it.
   const [isManualRecording, setIsManualRecording] = useState(false);
   const isRecordingRef = useRef(false); // Ref to track recording state (avoids stale closure)
+  const recordingSinceRef = useRef(0);
   // Answer/Stop tail collection — see answerTailWait.mjs. The recording ref
   // stays open after the Stop press until the STT final lands (or a bounded
   // window elapses); answerStopInFlightRef blocks a new Start meanwhile so it
@@ -2427,6 +2449,10 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
   const phoneSentShotCardsRef = useRef(new Set<string>());
   // The tray as of the last render, for listeners registered once.
   const attachedContextRef = useRef(attachedContext);
+  // Documents dropped for the next question (overlay/useAttachedDocuments.ts).
+  const attachedDocuments = useAttachedDocuments(t);
+  const attachedDocumentsRef = useRef(attachedDocuments);
+  attachedDocumentsRef.current = attachedDocuments;
 
   // Settings State with Persistence
   const [isUndetectable, setIsUndetectable] = useState(false);
@@ -6092,6 +6118,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       shellWidth.set(defaultCollapsedForRowRef.current);
       setInputValue('');
       setAttachedContext([]);
+      attachedDocumentsRef.current.clear();
       setManualTranscript('');
       setVoiceInput('');
       // The refs are the dictation source of truth (the final-transcript
@@ -7743,6 +7770,17 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       : undefined;
   }, []);
 
+  // Takes the tray's documents for an answer, with those of a Direct request
+  // this one replaces: its answer was never finished, so they are still unused.
+  const takeDocuments = useCallback(async (): Promise<AttachedDocument[]> => {
+    const replaced = activeDirectAssistRef.current;
+    if (replaced && !replaced.completed && replaced.documents.length) {
+      attachedDocumentsRef.current.giveBack(replaced.documents);
+      replaced.documents = [];
+    }
+    return attachedDocumentsRef.current.take();
+  }, []);
+
   const settleDirectAssistIncomplete = useCallback((
     active: ActiveDirectAssistRequest,
     terminalLabel: string,
@@ -7751,6 +7789,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     // sentence kept as the text of an answer that never started.
     failure?: DirectAssistAnswerFailure,
   ) => {
+    void attachedDocumentsRef.current.settle(active.documents);
     if (streamingMsgIdRef.current === active.placeholderId) {
       if (streamingRafRef.current !== null) {
         cancelAnimationFrame(streamingRafRef.current);
@@ -7944,6 +7983,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
           { role: 'assistant', content: answer },
         ];
         directAssistHistoryRef.current = completedTurns.slice(-24);
+        void attachedDocumentsRef.current.settle(active.documents);
         setIsProcessing(false);
 
         if (streamingMsgIdRef.current === active.placeholderId) {
@@ -8008,6 +8048,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     imagePaths,
     pageContext: directPageContext,
     transcript,
+    documents = [],
     userMessageId,
   }: {
     source: DirectAssistSource;
@@ -8015,6 +8056,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
     imagePaths?: string[];
     pageContext?: { dom?: string; ocr?: string; url?: string; title?: string };
     transcript?: string;
+    documents?: AttachedDocument[];
     userMessageId?: string;
   }) => {
     legacyIntelligenceTombstonedRef.current = true;
@@ -8052,6 +8094,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       source,
       currentRequest,
       imagePaths: imagePaths ? [...imagePaths] : [],
+      documents,
       placeholderId,
       userMessageId,
       lastSequence: -1,
@@ -8091,6 +8134,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         history: directAssistHistoryRef.current.slice(-24),
         ...(directPageContext ? { pageContext: directPageContext } : {}),
         ...(imagePaths && imagePaths.length > 0 ? { imagePaths } : {}),
+        ...(documents.length ? { documentIds: documents.map((d) => d.id) } : {}),
         ...(transcript ? { transcript } : {}),
       });
       if (activeDirectAssistRef.current?.requestId !== requestId) return;
@@ -8446,6 +8490,9 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
         // When Answer button is active, capture USER transcripts for voice input
         // Use ref to avoid stale closure issue
         if (isRecordingRef.current && transcript.speaker === 'user') {
+          // Said before this recording, transcribed only now (a local speech
+          // server back from an outage): not part of the question being asked.
+          if ((transcript.timestamp ?? Infinity) < recordingSinceRef.current) return;
           if (transcript.final) {
             // Accumulate final transcripts, collapsing STT overlap/re-transcription
             // races (RC5, docs/context-rebuild/03_LIVE_REPRO_FINDINGS.md item 4)
@@ -9076,9 +9123,11 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       currentAttachments = addAttachment(currentAttachments, pending);
     }
     for (const shot of lateShots) currentAttachments = addAttachment(currentAttachments, shot);
+    const documents = await takeDocuments();
+    const documentNames = documents.length ? { documentNames: documents.map((d) => d.name) } : {};
 
     if (currentAttachments.length > 0) {
-      setAttachedContext([]);
+      setAttachedContext((prev) => withoutSent(prev, [...attachedContext, ...currentAttachments]));
       const promptText = resolveScreenshotPromptText();
       // Show the attached image in chat FIRST: question card must appear before AI response
       setMessages((prev) => [
@@ -9090,6 +9139,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
           hasScreenshot: true,
           screenshotPreview: currentAttachments[0].preview,
           screenshotPreviews: currentAttachments.map((a) => a.preview).filter(Boolean),
+          ...documentNames,
         },
       ]);
       // Scroll to bottom when user sends message
@@ -9099,7 +9149,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       // never appears with no preceding "question" bubble.
       setMessages((prev) => [
         ...prev,
-        { id: questionCardId, role: 'user', text: QUICK_ACTION_LABELS.what_to_say, isQuickActionLabel: true },
+        { id: questionCardId, role: 'user', text: QUICK_ACTION_LABELS.what_to_say, isQuickActionLabel: true, ...documentNames },
       ]);
     }
 
@@ -9160,6 +9210,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
           // separate untrusted field so main can enforce transcript scope instead
           // of disguising meeting audio as typed text.
           transcript: directWhatToSayPayload.transcript,
+          documents,
           userMessageId: questionCardId,
         });
         return;
@@ -9199,7 +9250,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       // so with screenshots attached, skip the auto request entirely. Manual
       // ⌘/Ctrl+Shift+Y captures are just as deliberate as a screenshot and
       // still attach alongside (hasManualContext path unchanged).
-      if (!hasManualContext && currentAttachments.length === 0) {
+      // A document the user attached is as deliberate as a screenshot.
+      if (!hasManualContext && currentAttachments.length === 0 && documents.length === 0) {
         try {
           await window.electronAPI.phoneMirrorRequestAutoContext?.();
         } catch {
@@ -9253,11 +9305,12 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       const customPrompt = currentAttachments.length > 0 ? getScreenshotPresetPrompt() : undefined;
       const effectiveInstruction = dynamicPromptInstruction || customPrompt;
       const options =
-        effectiveInstruction || domContext
+        effectiveInstruction || domContext || documents.length
           ? {
               ...(effectiveInstruction ? { promptInstruction: effectiveInstruction } : {}),
               ...(domContext ? { domContext } : {}),
               ...(domContextEnvelope ? { domContextEnvelope } : {}),
+              ...(documents.length ? { documentIds: documents.map((d) => d.id) } : {}),
             }
           : undefined;
 
@@ -9327,7 +9380,10 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
       endOverlayAction('what_to_say');
       // A Direct stream outlives the start IPC acknowledgement; its correlated
       // terminal event owns the processing state. Legacy WTA is request/response.
-      if (!directAssistEnabled) setIsProcessing(false);
+      if (!directAssistEnabled) {
+        setIsProcessing(false);
+        void attachedDocumentsRef.current.settle(documents);
+      }
     }
   };
 
@@ -10390,6 +10446,8 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
           return;
         }
 
+        const documents = await takeDocuments();
+        const documentIds = documents.length ? { documentIds: documents.map((d) => d.id) } : {};
         const userMessageId = genMessageId();
         setMessages((prev) => [
           ...prev,
@@ -10400,6 +10458,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
             hasScreenshot: currentAttachments.length > 0,
             screenshotPreview: currentAttachments[0]?.preview,
             screenshotPreviews: currentAttachments.map((a) => a.preview).filter(Boolean),
+            ...(documents.length ? { documentNames: documents.map((d) => d.name) } : {}),
           },
         ]);
 
@@ -10428,6 +10487,7 @@ const NativelyInterface: React.FC<NativelyInterfaceProps> = ({
             currentRequest: question || 'Analyze the attached screenshot.',
             imagePaths: currentAttachments.map((attachment) => attachment.path),
             pageContext: directPageContext,
+            documents,
             userMessageId,
           });
           return;
@@ -10516,6 +10576,8 @@ Instructions:
             // typed-chat route below; self-contained questions still hit
             // ragQueryLive.
             followUpViaChat = shouldSkipLiveRagForChatFollowUp(question, { hasPriorChat });
+            // A question asked with a document goes there too: that route carries it.
+            if (documents.length) followUpViaChat = true;
             // Only a question ABOUT the meeting goes to the transcript search;
             // an interview question read out wants an answer, not a summary
             // of the meeting (spokenTurnAsksAboutMeeting, 2026-12-12).
@@ -10565,9 +10627,10 @@ Provide only the answer, nothing else.`;
             // the design that is on the table.
             // `parallel` + `clientRequestId`: an earlier question still being
             // answered keeps going in its own card (2026-12-13).
-            followUpViaChat
+            Object.assign(followUpViaChat
               ? { liveQuestion: true, parallel: true, clientRequestId: placeholderId }
               : { skipSystemPrompt: true, liveQuestion: true, parallel: true, clientRequestId: placeholderId },
+            documentIds),
           );
         } catch (err) {
           // Its card is no longer tied to a stream (none will start, or it failed).
@@ -10609,6 +10672,8 @@ Provide only the answer, nothing else.`;
           }
           setIsProcessing(false);
           setMessages(showFailure);
+        } finally {
+          void attachedDocumentsRef.current.settle(documents);
         }
       } finally {
         releaseAnswerLock();
@@ -10629,6 +10694,7 @@ Provide only the answer, nothing else.`;
       setVoiceInput('');
       voiceInputRef.current = '';
       setManualTranscript('');
+      recordingSinceRef.current = Date.now();
       isRecordingRef.current = true; // Update ref immediately
       setIsManualRecording(true);
 
@@ -10650,13 +10716,19 @@ Provide only the answer, nothing else.`;
   }, [inputValue]);
 
   const handleManualSubmit = async () => {
+    // An answer typed in a practice interview goes to the practice, not to the AI.
+    if (practice.typing) {
+      const answer = inputValue;
+      if (answer.trim() && await practice.submitTyped(answer.trim())) setInputValue((now) => (now === answer ? '' : now));
+      return;
+    }
     // Timing: the moment this request was accepted (content-free; see diagramTimings).
     diagramRequestAtRef.current = performance.now();
     warmDiagramRendererOnIdle();
-    if (!inputValue.trim() && attachedContext.length === 0 && !pendingShotsRef.current.inFlight()) return;
+    if (!inputValue.trim() && attachedContext.length === 0 && !pendingShotsRef.current.inFlight() && !attachedDocuments.tray.current.length) return;
 
     const rawUserText = inputValue;
-    const userText = inputValue.trim();
+    let userText = inputValue.trim();
     const nowMs = Date.now();
     if (manualSubmitInFlightRef.current) return;
     const last = lastManualSubmitRef.current;
@@ -10683,6 +10755,11 @@ Provide only the answer, nothing else.`;
     for (const shot of await pendingShotsRef.current.settle()) {
       currentAttachments = addAttachment(currentAttachments, shot);
     }
+    const documents = await takeDocuments();
+    // Documents sent with no words still need a question.
+    if (!userText && currentAttachments.length === 0 && documents.length > 0) {
+      userText = `Summarize the attached document${documents.length > 1 ? 's' : ''}.`;
+    }
     if (!userText && currentAttachments.length === 0) {
       // Empty input sent only for a capture that then failed: nothing to send.
       manualSubmitInFlightRef.current = false;
@@ -10690,8 +10767,8 @@ Provide only the answer, nothing else.`;
       return;
     }
 
-    // Clear the tray (the input was cleared before the wait above)
-    setAttachedContext([]);
+    // Clear the tray (the input was cleared before the wait above), but not of a screenshot taken during the wait.
+    setAttachedContext((prev) => withoutSent(prev, [...attachedContext, ...currentAttachments]));
 
     // Seal any in-flight streaming rows from a previous turn before we
     // append the new user message + placeholder. Without this, the rAF
@@ -10724,6 +10801,7 @@ Provide only the answer, nothing else.`;
         hasScreenshot: currentAttachments.length > 0,
         screenshotPreview: currentAttachments[0]?.preview,
         screenshotPreviews: currentAttachments.map((a) => a.preview).filter(Boolean),
+        ...(documents.length ? { documentNames: documents.map((d) => d.name) } : {}),
       },
     ]);
 
@@ -10752,9 +10830,10 @@ Provide only the answer, nothing else.`;
           // turn needs a deterministic fallback because it has no text to retain.
           currentRequest: rawUserText.trim().length > 0
             ? rawUserText
-            : 'Analyze the attached screenshot.',
+            : userText || 'Analyze the attached screenshot.',
           imagePaths: currentAttachments.map((attachment) => attachment.path),
           pageContext: directPageContext,
+          documents,
           userMessageId,
         });
       } finally {
@@ -10832,7 +10911,7 @@ Provide only the answer, nothing else.`;
         currentAttachments.length > 0 ? currentAttachments.map((s) => s.path) : undefined,
         conversationContextForSubmit, // Pass freshly-derived context so "answer this" works
         // An earlier question still being answered keeps going in its own card (2026-12-13).
-        { parallel: true, clientRequestId: placeholderId },
+        { parallel: true, clientRequestId: placeholderId, ...(documents.length ? { documentIds: documents.map((d) => d.id) } : {}) },
       );
     } catch (err) {
       const wasStopped = !desktopChatRowsRef.current.has(placeholderId) && streamingMsgIdRef.current !== placeholderId;
@@ -10871,6 +10950,7 @@ Provide only the answer, nothing else.`;
       setIsProcessing(false);
       setMessages(showFailure);
     } finally {
+      void attachedDocumentsRef.current.settle(documents);
       if (mySubmit === manualSubmitSeqRef.current) manualSubmitInFlightRef.current = false;
     }
   };
@@ -11857,6 +11937,7 @@ Provide only the answer, nothing else.`;
         await window.electronAPI.resetIntelligence();
         resetChatState();
         setAttachedContext([]);
+        attachedDocumentsRef.current.clear();
         setInputValue('');
       }
     },
@@ -11898,6 +11979,7 @@ Provide only the answer, nothing else.`;
         await window.electronAPI.resetIntelligence();
         resetChatState();
         setAttachedContext([]);
+        attachedDocumentsRef.current.clear();
         setInputValue('');
       }
     },
@@ -12147,6 +12229,15 @@ Provide only the answer, nothing else.`;
       isStealthRef.current = true;
 
       if (action === 'whatToAnswer') handlers.handleWhatToSay();
+      else if (action === 'handsFreeAnswer') {
+        // Nobody pressed this one: screenshots, documents or a page the user attached are
+        // for their own next message, and an answer would use them up.
+        const page = (window as any).lastCapturedDOM;
+        const attached = attachedContextRef.current.length > 0 || !!pendingCaptureRef.current
+          || attachedDocumentsRef.current.tray.current.some((d) => !d.withheld)
+          || (typeof page === 'string' && page.trim().length > 0);
+        if (!attached) handlers.handleWhatToSay();
+      }
       else if (action === 'shorten') handlers.handleFollowUp('shorten');
       else if (action === 'followUp') handlers.handleFollowUpQuestions();
       else if (action === 'recap') handlers.handleRecap();
@@ -12619,7 +12710,13 @@ Provide only the answer, nothing else.`;
       sttInterviewerStatus === 'failed' || sttInterviewerStatus === 'reconnecting' ? sttInterviewerError : '',
     ]);
     if (cause === 'secure-connection') return t('Antivirus HTTPS scanning or a network filter is intercepting the connection. Allow Natively in your antivirus, or turn off its HTTPS scanning for Natively.');
+    // The on-device switch refused a cloud provider (electron/services/onDevice/speech.ts).
+    if (cause === 'on-device') return t('Everything stays on this computer, and your speech provider runs in the cloud. Choose Local Models in Settings → Audio, or turn the switch off in Settings → General.');
     if (cause === 'unreachable') return t('Natively cannot reach the transcription service. Check your internet connection, and allow Natively in your firewall and antivirus.');
+    // The user's own speech server on this computer (LocalServerSTT.ts).
+    if (cause === 'local-server-off') return t('Your local speech server is not answering. Start it and transcription comes back by itself.');
+    if (cause === 'local-server-setup') return t('Your local speech server does not accept the request. Check its address and model name in Settings → Audio, and that it asks for no key.');
+    if (cause === 'local-server-fault') return t('Your local speech server is too slow or has a fault. Look at its own window. Natively keeps trying.');
     return null;
   })();
   // An on-device model has no key and no provider to check (issue #707: a
@@ -12725,7 +12822,8 @@ Provide only the answer, nothing else.`;
   const bannerSlots = pickOverlayBanners({
     [audioBannerSlotId]: !!systemAudioWarning,
     'stt-error': sttStatusBannerOpen && sttStatusBanner?.tone === 'error',
-    'stt-not-configured': sttNotConfigured && !trialExplainsNoStt,
+    // A practice with typed answers needs no transcription.
+    'stt-not-configured': sttNotConfigured && !trialExplainsNoStt && practice.state?.voice !== false,
     'stt-warning': sttStatusBannerOpen && sttStatusBanner?.tone === 'warning',
     'ambient-mic': showAmbientMicNotice,
     guide: overlayGuide.wants,
@@ -12763,7 +12861,7 @@ Provide only the answer, nothing else.`;
       }
     } catch (_) {}
   };
-  const hasStatusPill = shouldShowSttSummaryPill || !!pageContext || meetingMute.muted;
+  const hasStatusPill = shouldShowSttSummaryPill || !!pageContext || meetingMute.muted || onDeviceOnly;
   const statusPillBaseClass = `flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-medium shadow-sm backdrop-blur-xl ${isLightTheme ? 'bg-white/55 border-black/10' : 'bg-black/20 border-white/10'}`;
 
   // Suppress the shell's scale/translate entry animation until it has rendered
@@ -12942,6 +13040,15 @@ Provide only the answer, nothing else.`;
               <div className="relative no-drag flex flex-wrap items-center justify-center gap-1.5 px-4 pt-3 pb-1">
                 {/* The free trial's countdown, for as long as one is running. */}
                 {trial.chip && <TrialChip minutesLeft={trial.chip.minutesLeft} tone={trial.chip.tone} />}
+                {onDeviceOnly && (
+                  <div
+                    className={`${statusPillBaseClass} ${getStatusToneClass('ok')}`}
+                    title={t('Everything stays on this computer. Turn it off in Settings › General.')}
+                  >
+                    <Lock className="h-3 w-3 opacity-70" aria-hidden="true" />
+                    <span>{t('On this computer only')}</span>
+                  </div>
+                )}
                 {/* Muted in the meeting app: Natively hears silence on the mic until you unmute there. */}
                 {meetingMute.muted && (
                   <div
@@ -13209,6 +13316,21 @@ Provide only the answer, nothing else.`;
                   />
                 );
               })()}
+              </ChromeFold>
+
+              {/* A practice interview: its question, its buttons and its feedback
+                  (practice/PracticeBar.tsx; main: services/practice). */}
+              <ChromeFold show={practice.state !== null} overlayVisible={isExpanded} requestHeightMotion={requestChromeHeightMotion} innerClassName="pt-3 pb-1" testId="fold-practice">
+              {practice.state && (
+                <PracticeBar
+                  practice={practice}
+                  onTypeAnswer={() => {
+                    // The same rule as a click on the box: with the keyboard hook on, focus would take the foreground.
+                    const hooked = shouldBlockStealthFocus({ stealthAutoEngageOk: stealthAutoEngageOkRef.current, isCgEventTapAvailable: isCgEventTapAvailableRef.current });
+                    if (!hooked) textInputRef.current?.focus();
+                  }}
+                />
+              )}
               </ChromeFold>
 
               {/* A recurring meeting started: what last time's notes left open
@@ -14217,6 +14339,16 @@ Provide only the answer, nothing else.`;
                   isLightTheme={isLightTheme}
                   t={t}
                 />
+                <DocumentTray
+                  documents={attachedDocuments.documents}
+                  notice={attachedDocuments.notice}
+                  onRemove={attachedDocuments.remove}
+                  overlayVisible={isExpanded}
+                  requestHeightMotion={requestChromeHeightMotion}
+                  surfaceClassName={subtleSurfaceClass}
+                  surfaceStyle={appearance.subtleStyle}
+                  t={t}
+                />
 
                 {/* data-stealth-engage marks this subtree as
                                     the ONLY clickable region that engages the
@@ -14237,6 +14369,7 @@ Provide only the answer, nothing else.`;
                   }}
                   onDrop={(e) => {
                     e.preventDefault();
+                    attachedDocuments.attach(documentFilesFromDrop(e.dataTransfer.files));
                     const files = imageFilesFromDrop(e.dataTransfer.files);
                     void Promise.all(
                       files.map(async (file) => {
@@ -14371,7 +14504,12 @@ Provide only the answer, nothing else.`;
                   )}
 
                   {/* Custom Rich Placeholder */}
-                  {!inputValue && (
+                  {!inputValue && practice.typing && (
+                    <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 min-w-0 truncate pointer-events-none text-ov-13 overlay-text-muted">
+                      {t('Type your answer and press Enter')}
+                    </div>
+                  )}
+                  {!inputValue && !practice.typing && (
                     <div className="absolute inset-x-3 top-1/2 -translate-y-1/2 min-w-0 overflow-hidden whitespace-nowrap pointer-events-none text-ov-13 overlay-text-muted">
                       <span className="overlay-input-placeholder-full inline-flex items-center gap-1.5">
                         <span>{t('Ask anything on screen or conversation, or')}</span>
@@ -14565,7 +14703,7 @@ Provide only the answer, nothing else.`;
                     <HeroGlassButton
                       variant="lavender"
                       onClick={handleManualSubmit}
-                      disabled={!inputValue.trim()}
+                      disabled={!inputValue.trim() && !attachedDocuments.documents.length}
                       className="hlg-sm hero-send interaction-base interaction-press"
                       aria-label={t('Send')}
                     >
@@ -14574,17 +14712,17 @@ Provide only the answer, nothing else.`;
                   ) : (
                     <button
                       onClick={handleManualSubmit}
-                      disabled={!inputValue.trim()}
+                      disabled={!inputValue.trim() && !attachedDocuments.documents.length}
                       className={`
                                       w-7 h-7 rounded-full flex items-center justify-center
                                       interaction-base interaction-press
                                       ${
-                                        inputValue.trim()
+                                        inputValue.trim() || attachedDocuments.documents.length
                                           ? 'bg-[#007AFF] text-white shadow-lg shadow-blue-500/20 hover:bg-[#0071E3]'
                                           : 'overlay-icon-surface overlay-text-muted cursor-not-allowed'
                                       }
                                   `}
-                      style={inputValue.trim() ? undefined : appearance.iconStyle}
+                      style={inputValue.trim() || attachedDocuments.documents.length ? undefined : appearance.iconStyle}
                     >
                       <ArrowRight className="w-3.5 h-3.5" />
                     </button>

@@ -2917,6 +2917,21 @@ export class WindowHelper {
     return this.overlayHeldHidden;
   }
 
+  /**
+   * Show the launcher over the other windows, leaving focus where it is.
+   * macOS: showInactive() already orders the window to the front. Windows:
+   * SW_SHOWNOACTIVATE keeps its old place, so Toggle Visibility could "show" it
+   * behind a maximized window with no taskbar button to find it by, and the next
+   * press hid it again. Windows refuses a background app the top of the normal
+   * band, but leaving the topmost band lands there, without activating.
+   */
+  private showLauncherOnTopInactive(win: BrowserWindow): void {
+    win.showInactive();
+    if (process.platform !== 'win32' || win.isAlwaysOnTop()) return;
+    win.setAlwaysOnTop(true);
+    win.setAlwaysOnTop(false);
+  }
+
   public switchToLauncher(inactive?: boolean, opts?: { hidden?: boolean }): void {
     this.overlayHeldHidden = false;
     const requestedInactive = !!inactive;
@@ -2986,7 +3001,7 @@ export class WindowHelper {
       if (process.platform === 'win32' && this.contentProtection) {
         // Opacity Shield: Show at 0 opacity first
         this.launcherWindow.setOpacity(0);
-        if (inactive) this.launcherWindow.showInactive();
+        if (inactive) this.showLauncherOnTopInactive(this.launcherWindow);
         else this.launcherWindow.show();
         this.launcherWindow.setContentProtection(true);
 
@@ -3007,7 +3022,7 @@ export class WindowHelper {
         // Restore opacity (may have been zeroed pre-screenshot by hideMainWindow)
         launcher.setOpacity(1);
         launcher.setContentProtection(this.contentProtection);
-        if (inactive) launcher.showInactive();
+        if (inactive) this.showLauncherOnTopInactive(launcher);
         else launcher.show();
         if (!inactive && !launcher.isDestroyed()) launcher.focus();
       }

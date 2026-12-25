@@ -22,7 +22,7 @@ const GATEWAYS = ['litellm', 'nvidia_nim', 'ninerouter']
 /** An AI was asked and nothing says which: it may be one of theirs. */
 export const UNKNOWN_AI = 'unknown'
 /** Speech-to-text on this computer. */
-const LOCAL_SPEECH = ['local-whisper', 'apple-speech']
+const LOCAL_SPEECH = ['local-whisper', 'local-server', 'apple-speech']
 /** 'extension': a reranker extension the user installed from a folder of their own (RerankerRegistry.ts says so only for those). */
 export const USER_RUN_AI = Object.freeze(['custom', 'curl', ...GATEWAYS, 'ollama', 'extension', ...LOCAL_SPEECH, UNKNOWN_AI])
 const USER_RUN = new Set(USER_RUN_AI)
@@ -98,6 +98,9 @@ const FIXED_CODES = new Set([
   'PERMISSION_DENIED', 'RESOURCE_EXHAUSTED', 'UNAVAILABLE', 'UNAUTHENTICATED', 'INVALID_ARGUMENT',
   // Speech-to-text on this computer (LocalWhisperSTT.ts)
   'local_stt_unavailable', 'local_stt_behind',
+  // A speech server on this computer (LocalServerSTT.ts)
+  'local_server_unreachable', 'local_server_timeout', 'local_server_needs_key', 'local_server_not_found', 'local_server_redirect',
+  'local_server_rejected', 'local_server_error', 'local_server_bad_reply', 'local_server_address',
 ])
 const fixedCode = (code) => FIXED_CODES.has(code) || /^[1-5]\d\d$/.test(code)
 

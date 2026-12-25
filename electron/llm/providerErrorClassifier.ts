@@ -10,6 +10,7 @@
 // No I/O, no LLM. Inspects an error object and/or the produced text.
 
 import { redactSecretsOnly } from '../utils/redactForLog';
+import { localNoticeFrom } from './localAnswerNotice';
 
 export type ProviderErrorKind =
   | 'rate_limit'        // 429 / RESOURCE_EXHAUSTED / "rate limit"
@@ -223,9 +224,12 @@ const NO_PROVIDER_RE = /\bNo AI provider configured\b/;
 /**
  * The line for a failure that is no provider's fault: the free trial ended,
  * the Natively plan's limit was reached or the plan lapsed, or no AI provider
- * is set up. Null for anything else.
+ * is set up. Also what stopped a model on this computer, already worded
+ * (localAnswerNotice.ts). Null for anything else.
  */
 export function accountOrSetupUserMessage(err: unknown): string | null {
+  const local = localNoticeFrom(err);
+  if (local) return local;
   switch (accountOrSetupKind(err)) {
     case 'trial_ended': return 'Your free trial has ended. Pick a plan or add your own keys to keep getting answers.';
     case 'plan_limit': return "You've reached your Natively plan's limit. See Settings › Plans to keep getting answers.";

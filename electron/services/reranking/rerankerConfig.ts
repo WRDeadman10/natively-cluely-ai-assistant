@@ -16,6 +16,7 @@
 // import despite the note above about esbuild inlining a second copy of each.
 import { TRIAL_SENTINEL_KEY } from '../../config/constants';
 import { modelToSend } from '../telemetry/userRunAi.mjs';
+import { isLoopbackUrl, onDeviceOnly } from '../onDevice/policy';
 
 export type RerankerProvider = 'local' | 'natively' | 'openrouter' | 'jina' | 'voyage' | 'custom';
 
@@ -155,7 +156,9 @@ export function customRerankPrivacyBlock(input: {
   localOnly: boolean;
   referenceFilesScopeAllowed: boolean;
 }): 'local-only-mode' | 'reference-files-scope-denied' | null {
-  if (input.customEndpoint && isLoopbackOrPrivateHost(input.customEndpoint)) return null;
+  // The on-device switch means this computer, not the network around it.
+  const staysLocal = onDeviceOnly() ? isLoopbackUrl : isLoopbackOrPrivateHost;
+  if (input.customEndpoint && staysLocal(input.customEndpoint)) return null;
   if (input.localOnly) return 'local-only-mode';
   if (!input.referenceFilesScopeAllowed) return 'reference-files-scope-denied';
   return null;
@@ -337,9 +340,10 @@ export function readOpenRouterApiKey(): string | undefined {
 }
 
 /**
- * True when the user has turned on local-only mode.
+ * True when the user has turned on local-only mode: "Keep everything on this
+ * computer" (services/onDevice, 2026-12-25), read live.
  *
- * A caveat worth writing down rather than discovering later: `setLocalOnlyMode()`
+ * A caveat about the older flag worth writing down rather than discovering later: `setLocalOnlyMode()`
  * has NO production caller in this app — `CodexVisionPayload2026_08_05.test.mjs:341`
  * says so explicitly — so `LLMHelper.isLocalOnlyMode` is always false in a
  * shipped build. This check is therefore future-proofing, not the real gate.
@@ -347,6 +351,7 @@ export function readOpenRouterApiKey(): string | undefined {
  * that ships and is enforced at every other outbound boundary.
  */
 export function isLocalOnlyMode(): boolean {
+  if (onDeviceOnly()) return true;
   try {
     // eslint-disable-next-line @typescript-eslint/no-var-requires
     const mod = require('../../LLMHelper');

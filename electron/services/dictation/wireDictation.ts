@@ -20,6 +20,7 @@ import { formatDictation } from './dictationFormatter';
 import { liveTimingFor } from './dictationSession';
 import type { DictationNotice } from './dictationCopy';
 import type { ReplayableStt, SpeechClip } from '../../audio/sttGapRecovery';
+import { onDeviceSpeechRefusal } from '../onDevice/speech';
 
 export interface DictationWiring {
     platform: string;
@@ -48,10 +49,17 @@ function localOnlyOf(w: DictationWiring): boolean {
     try { return !!w.llm()?.isLocalOnly?.(); } catch { return false; }
 }
 
+/** A cloud provider is chosen while everything stays on this computer. */
+function refusedOnDevice(): boolean {
+    let openAiBase: string | undefined;
+    try { openAiBase = require('../CredentialsManager').CredentialsManager.getInstance().getOpenAiSttBaseUrl?.(); } catch { /* the cloud endpoint */ }
+    return onDeviceSpeechRefusal(sttProvider(), openAiBase) !== null;
+}
+
 /** A private live instance of the user's chosen provider for the mic, or null. */
 function createLiveInstance(w: DictationWiring): ReplayableStt | null {
     const id = sttProvider();
-    if (id === 'none') return null;
+    if (id === 'none' || refusedOnDevice()) return null;
     if (id === 'natively') {
         const { CredentialsManager } = require('../CredentialsManager');
         const key = CredentialsManager.getInstance().getNativelyApiKey?.();
@@ -150,6 +158,7 @@ export function wireDictation(w: DictationWiring): DictationController {
         accelerator: w.accelerator,
         isMeetingActive: w.isMeetingActive,
         hasProvider: () => sttProvider() !== 'none',
+        refusedOnDevice,
         startCapture: (sink) => openMicrophone(w, sink),
         createLive: () => createLiveInstance(w),
         liveTiming: () => {

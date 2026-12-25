@@ -19,6 +19,10 @@ import os from 'node:os';
 import Module from 'node:module';
 import { createRequire } from 'node:module';
 
+// getters fall back to this in a source build; a real key must neither change a
+// result here nor be printed by a failed assertion.
+delete process.env.OPENAI_API_KEY;
+
 const require = createRequire(import.meta.url);
 const COMPILED = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),

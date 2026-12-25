@@ -28,6 +28,7 @@ import { resolveSttModel } from './sttModelCatalog';
 import { isDefaultOpenAiSttBase } from './openaiSttBaseUrl';
 import { currentWhisperGlossaryPrompt, isGlossaryEcho } from './sttContextTerms';
 import { SttReopenMark, type SttErrorReopen } from './sttReopen';
+import { pcm16ToMono, pcm16Rms, wavFromPcm16 } from './pcmWav';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -104,7 +105,6 @@ const SILENCE_RMS_THRESHOLD = 50;
 /** PCM parameters */
 const WS_SAMPLE_RATE      = 24_000; // OpenAI Realtime API requires 24 kHz for pcm16
 const REST_SAMPLE_RATE    = 16_000; // whisper-1 REST accepts 16 kHz
-const BITS_PER_SAMPLE     = 16;
 const NUM_CHANNELS        = 1;
 
 // ─── State ────────────────────────────────────────────────────────────────────
@@ -1316,7 +1316,7 @@ export class OpenAIStreamingSTT extends EventEmitter {
 
         // Downsample to 16kHz mono before creating WAV (input may be 48kHz)
         const pcm16k = this._resamplePcm16(rawPcm, REST_SAMPLE_RATE);
-        const wavBuffer = this._addWavHeader(pcm16k, REST_SAMPLE_RATE);
+        const wavBuffer = wavFromPcm16(pcm16k, REST_SAMPLE_RATE);
         this.restIsUploading = true;
 
         try {
@@ -1387,89 +1387,10 @@ export class OpenAIStreamingSTT extends EventEmitter {
      * The pipeline outputs Int16LE PCM, potentially at a higher sample rate (e.g. 48kHz).
      */
     private _resamplePcm16(chunk: Buffer, targetRate: number): Buffer {
-        // Safe read from unaligned memory
-        const numSamples = chunk.length / 2;
-        const inputS16 = new Int16Array(numSamples);
-        for (let i = 0; i < numSamples; i++) {
-            inputS16[i] = chunk.readInt16LE(i * 2);
-        }
-
-        if (this.inputSampleRate === targetRate && this.numChannels === 1) {
-            return Buffer.from(inputS16.buffer);
-        }
-
-        // Mix down multi-channel to mono first, then downsample
-        let monoS16: Int16Array;
-        if (this.numChannels > 1) {
-            const monoLength = Math.floor(inputS16.length / this.numChannels);
-            monoS16 = new Int16Array(monoLength);
-            for (let i = 0; i < monoLength; i++) {
-                let sum = 0;
-                for (let c = 0; c < this.numChannels; c++) {
-                    sum += inputS16[i * this.numChannels + c];
-                }
-                monoS16[i] = Math.round(sum / this.numChannels);
-            }
-        } else {
-            monoS16 = inputS16;
-        }
-
-        // Downsample
-        if (this.inputSampleRate === targetRate) {
-            return Buffer.from(monoS16.buffer);
-        }
-
-        // Linear interpolation, as audioResampler.ts does for local Whisper.
-        // The native capture delivers 16 kHz, so for the 24 kHz socket this
-        // UPSAMPLES: taking the nearest sample repeated every third one, which
-        // left distortion only 10-13 dB below speech at 2-3 kHz (22-29 dB now).
-        // Whole-number ratios (48 → 24 kHz, 48 → 16 kHz) land on frac 0 and
-        // come out exactly as before. Output length is unchanged.
-        const factor       = this.inputSampleRate / targetRate;
-        const outputLength = Math.floor(monoS16.length / factor);
-        const outputS16    = new Int16Array(outputLength);
-        const lastIndex    = monoS16.length - 1;
-        for (let i = 0; i < outputLength; i++) {
-            const pos  = i * factor;
-            const k    = Math.floor(pos);
-            const a    = monoS16[k];
-            const b    = monoS16[Math.min(k + 1, lastIndex)];
-            outputS16[i] = Math.round(a + (b - a) * (pos - k));
-        }
-        return Buffer.from(outputS16.buffer);
+        return pcm16ToMono(chunk, this.inputSampleRate, this.numChannels, targetRate);
     }
 
     private _isSilent(pcm: Buffer): boolean {
-        let sum   = 0;
-        let count = 0;
-        const step = 20;
-        for (let i = 0; i < pcm.length - 1; i += 2 * step) {
-            const sample = pcm.readInt16LE(i);
-            sum  += sample * sample;
-            count++;
-        }
-        if (count === 0) return true;
-        return Math.sqrt(sum / count) < SILENCE_RMS_THRESHOLD;
-    }
-
-    /** Build a WAV file header for mono 16-bit PCM at the given sample rate.
-     *  The caller is responsible for passing the correct rate that matches `samples`. */
-    private _addWavHeader(samples: Buffer, sampleRate: number): Buffer {
-        const buf = Buffer.alloc(44 + samples.length);
-        buf.write('RIFF', 0);
-        buf.writeUInt32LE(36 + samples.length, 4);
-        buf.write('WAVE', 8);
-        buf.write('fmt ', 12);
-        buf.writeUInt32LE(16, 16);
-        buf.writeUInt16LE(1, 20);                                                                   // PCM
-        buf.writeUInt16LE(NUM_CHANNELS, 22);
-        buf.writeUInt32LE(sampleRate, 24);
-        buf.writeUInt32LE(sampleRate * NUM_CHANNELS * (BITS_PER_SAMPLE / 8), 28);
-        buf.writeUInt16LE(NUM_CHANNELS * (BITS_PER_SAMPLE / 8), 32);
-        buf.writeUInt16LE(BITS_PER_SAMPLE, 34);
-        buf.write('data', 36);
-        buf.writeUInt32LE(samples.length, 40);
-        samples.copy(buf, 44);
-        return buf;
+        return pcm16Rms(pcm, 20) < SILENCE_RMS_THRESHOLD;
     }
 }

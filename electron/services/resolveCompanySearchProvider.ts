@@ -12,8 +12,11 @@
 import { TRIAL_SENTINEL_KEY } from '../config/constants';
 import { CredentialsManager } from './CredentialsManager';
 import type { SearchProvider } from '../premium/contracts';
+import { onDeviceOnly } from './onDevice/policy';
 
 export function resolveCompanySearchProvider(): SearchProvider | null {
+  // A search query is the user's words: none leaves while everything stays on this computer.
+  if (onDeviceOnly()) return null;
   const cm = CredentialsManager.getInstance();
 
   const tavilyApiKey = cm.getTavilyApiKey();

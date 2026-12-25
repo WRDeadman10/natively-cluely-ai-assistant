@@ -1196,7 +1196,10 @@ The user triggered this action with a coding problem on screen and NO new questi
             })();
             // The user's repositories (#781), which the V3 composer carries as code_repos.
             const _codeReposBlock = _v3p ? '' : await (require('../services/answerPersonalContext') as typeof import('../services/answerPersonalContext')).codeReposBlockForAnswers(answerPlan?.question || '');
-            const _wtaLegacyUser = [_wtaUserBase, _personalBlock, _codeReposBlock].filter(Boolean).join('\n\n');
+            // The documents attached to this question, which the V3 composer carries as attached_documents.
+            const _documentBlock = _v3p || !requestSnapshot?.documentIds?.length ? '' : (require('../utils/overlayDocumentAttach') as typeof import('../utils/overlayDocumentAttach'))
+                .documentBlockForAnswer(requestSnapshot.documentIds, { question: answerPlan?.question || '', context: transcriptForPrompt, spoken: true }).block;
+            const _wtaLegacyUser = [_wtaUserBase, _personalBlock, _codeReposBlock, _documentBlock].filter(Boolean).join('\n\n');
             const _wtaUserMessage = _v3p ? _wtaUserBase : withDiagramTurnBlock(_wtaLegacyUser, diagramTurn);
             // PR #429 Bug 003: `_v3p?.system ?? finalPromptOverride` discarded the
             // ACTIVE SKILL block on every V3 turn — finalPromptOverride is its only

@@ -141,6 +141,9 @@ const sentenceEnd = (s) => (/[.!?。！？…]$/u.test(s) ? s : `${s}.`);
  */
 export function chatFailureFromError(raw, context = {}) {
   const source = text(raw);
+  // Already says what happened and what to do: shown as written.
+  const written = unwrap(source);
+  if (isLocalNotice(written)) return { code: 'CHAT_ERROR', message: written };
   const cleaned = scrubErrorText(source);
 
   if (INTERNAL_RE.test(source)) return { code: 'INTERNAL_ERROR' };
@@ -197,8 +200,28 @@ export function chatFailureFromError(raw, context = {}) {
  */
 export function isProviderFailureSentence(text) {
   const s = (text || '').trim();
-  return PROVIDER_FAILURE_SENTENCE_STARTS.some((start) => s.startsWith(start));
+  return PROVIDER_FAILURE_SENTENCE_STARTS.some((start) => s.startsWith(start)) || isLocalNotice(s);
 }
+
+/**
+ * The openings of main's sentences about a model on this computer: Ollama is
+ * down, the model is missing, or "Keep everything on this computer" refused a
+ * cloud one (electron/llm/localAnswerNotice.ts, checked against it by test).
+ */
+export const LOCAL_NOTICE_STARTS = Object.freeze([
+  '"Keep everything on this computer" is on, so ',
+  'Ollama is not running on this computer. Open the Ollama app (or run ',
+  'Ollama did not answer at ',
+  'Ollama has no model called "',
+  'Ollama needs more memory to run "',
+  'Ollama stopped before it finished. Check that the Ollama app ',
+  'Ollama took more than a minute to read the screenshot with "',
+  'Ollama took more than two minutes with "',
+  'Ollama could not answer with "',
+  'Ollama has no model that reads pictures',
+]);
+
+const isLocalNotice = (s) => LOCAL_NOTICE_STARTS.some((start) => s.startsWith(start));
 
 /** The fixed openings of those sentences. Checked against main's source by test. */
 export const PROVIDER_FAILURE_SENTENCE_STARTS = Object.freeze([

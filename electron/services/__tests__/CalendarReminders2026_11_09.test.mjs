@@ -150,7 +150,8 @@ test('the Launcher\'s minute poll reads Undetectable through a ref, and main wir
     const unlock = main.slice(main.indexOf("powerMonitor.on('unlock-screen'"), main.indexOf("powerMonitor.on('unlock-screen'") + 600);
     assert.match(unlock, /refreshCalendarInBackground\('unlock'\)/);
     // C6b: the same gate as meeting detection and dictation (Undetectable or a disguise), plus the meeting check.
-    assert.match(main, /calMgr\.setNotificationSuppressor\(\s*\(\) => nativePromptsBlocked\(\(\) => appState\.getUndetectable\(\)\) \|\| appState\.getDisguise\(\) !== 'none',\s*\(\) => appState\.getIsMeetingActive\(\),\s*\)/);
+    // 2026-12-25: a practice interview is no meeting, so a reminder during one keeps its Start.
+    assert.match(main, /calMgr\.setNotificationSuppressor\(\s*\(\) => nativePromptsBlocked\(\(\) => appState\.getUndetectable\(\)\) \|\| appState\.getDisguise\(\) !== 'none',\s*\(\) => appState\.isRealMeetingActive\(\),\s*\)/);
 });
 
 // ── CalendarManager, end to end against a stubbed electron ─────────────────

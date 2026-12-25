@@ -28,6 +28,8 @@ export type ConnectionErrorKind =
     | 'storage_unavailable'
     /** Connectors are Natively Pro (or a trial): electron/services/outputs/connectorAccess.ts. */
     | 'pro_required'
+    /** "Keep everything on this computer" is on (electron/services/onDevice): nothing was sent. */
+    | 'on_device'
     | 'unknown';
 
 export interface OutputResult {
@@ -128,6 +130,14 @@ export interface ShareLinkInfo {
     url: string;
     createdAt: number;
     includeTranscript: boolean;
+}
+
+/** The transcript as a file: Markdown or plain text (electron/services/outputs/transcriptExport.ts). */
+export type TranscriptExportFormat = 'md' | 'txt';
+export interface TranscriptExportOptions {
+    format: TranscriptExportFormat;
+    /** Also the questions put to Natively in the meeting, with its answers. */
+    includeAnswers: boolean;
 }
 
 export interface MeetingOutputsApi {

@@ -1,5 +1,5 @@
 // The meeting page's Share menu: Copy (the tab you are on, as text), File (a
-// PDF), Link, then Slack, Notion or a CRM. Copy was its own button beside Share
+// PDF), Transcript (a text file), Link, then Slack, Notion or a CRM. Copy was its own button beside Share
 // until the owner folded it in (2026-10-17); the HTML "Share as file" went the
 // same day, and the labels were cut to one word. Quiet text, no card; the menu
 // is the tone menu's dropdown.
@@ -11,12 +11,12 @@
 
 import React, { useEffect, useId, useRef, useState } from 'react';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
-import { Check, Contact, Copy, ExternalLink, FileDown, Link2, Loader2, Share } from 'lucide-react';
+import { Check, Contact, Copy, ExternalLink, FileDown, FileText, Link2, Loader2, Share } from 'lucide-react';
 import { useT } from '../../i18n';
 import { useResolvedTheme } from '../../hooks/useResolvedTheme';
 import { SettingsSwitch } from '../settings/SettingsRow';
 import { ConnectorMark } from '../settings/ConnectorMark';
-import type { ConnectionsStatus, CrmMatchPreview, CrmService, MeetingOutputsApi } from '../../types/meetingOutputs';
+import type { ConnectionsStatus, CrmMatchPreview, CrmService, MeetingOutputsApi, TranscriptExportFormat } from '../../types/meetingOutputs';
 import { crmSendable, notionResultView, slackDraftStatus } from './outputsView';
 import { copyText } from '../../lib/copyText';
 import { PREMIUM_IN_BUILD } from '../../premium';
@@ -26,7 +26,7 @@ const MENU_CLOSE_MS = 150;
 const DIALOG_LAYER = 400;
 const CRM_NAMES: Record<CrmService, string> = { hubspot: 'HubSpot', attio: 'Attio', affinity: 'Affinity', salesforce: 'Salesforce', pipedrive: 'Pipedrive' };
 
-type DialogKind = 'slack' | 'notion' | 'crm' | 'message';
+type DialogKind = 'slack' | 'notion' | 'crm' | 'transcript' | 'message';
 
 const BTN = 'px-3 py-1.5 rounded-md text-xs font-medium border border-border-subtle bg-bg-input hover:bg-bg-elevated text-text-primary transition-colors flex items-center gap-1.5 disabled:opacity-50';
 const FIELD_LABEL = 'text-xs font-medium text-text-secondary uppercase tracking-wide block';
@@ -174,10 +174,15 @@ export const ShareMenu: React.FC<{
     // row is the connected CRM by name (the one the CRM dialog opens on), or
     // "CRM" while none is.
     const crm = (['hubspot', 'attio', 'affinity', 'salesforce', 'pipedrive'] as CrmService[]).find((sv) => conn?.[sv]?.connected);
-    type Item = { key: string; label: string; icon: React.ReactNode; run: () => void; brand?: boolean };
+    // `unavailable`: why the row does nothing now. It keeps its place and its focus, so the arrow keys pass over it as usual.
+    type Item = { key: string; label: string; icon: React.ReactNode; run: () => void; brand?: boolean; unavailable?: string };
     const keep: Item[] = [
         ...(onCopy ? [{ key: 'copy', label: t('Copy'), icon: <Copy size={14} />, run: () => void copy() }] : []),
         { key: 'pdf', label: t('File'), icon: <FileDown size={14} />, run: () => void exportPdf() },
+        {
+            key: 'transcript', label: t('Transcript'), icon: <FileText size={14} />, run: () => setDialog('transcript'),
+            ...(hasTranscript ? {} : { unavailable: t('This meeting has no transcript.') }),
+        },
         { key: 'link', label: t('Link'), icon: <Link2 size={14} />, run: () => void shareLink() },
     ];
     // Connectors are Pro or trial (main enforces it: connectorAccess.ts). Without
@@ -228,9 +233,11 @@ export const ShareMenu: React.FC<{
                 type="button"
                 role="menuitem"
                 tabIndex={-1}
-                onClick={() => { close(true); item.run(); }}
+                aria-disabled={item.unavailable ? true : undefined}
+                title={item.unavailable}
+                onClick={() => { if (item.unavailable) return; close(true); item.run(); }}
                 onMouseEnter={(e) => e.currentTarget.focus({ preventScroll: true })}
-                className={`group w-full h-7 flex items-center gap-2 pl-2 pr-3 rounded-[7px] text-left text-[12px] font-medium text-text-secondary outline-none focus:outline-none transition-colors duration-[120ms] ${lit}`}
+                className={`group w-full h-7 flex items-center gap-2 pl-2 pr-3 rounded-[7px] text-left text-[12px] font-medium text-text-secondary outline-none focus:outline-none transition-colors duration-[120ms] ${lit}${item.unavailable ? ' opacity-40 cursor-default' : ''}`}
             >
                 {/* One icon style: logos are drawn in the same grey as the line icons;
                     an icon steps up one grey with its row. */}
@@ -371,6 +378,9 @@ const OutputDialog: React.FC<{
     // regardless"); a meeting without one sends none.
     const includeTranscript = true;
     const [includeActions, setIncludeActions] = useState(true);
+    // Transcript file
+    const [format, setFormat] = useState<TranscriptExportFormat>('md');
+    const [includeAnswers, setIncludeAnswers] = useState(false);
     // Slack
     const [webhookId, setWebhookId] = useState('');
     const [draft, setDraft] = useState('');
@@ -461,6 +471,43 @@ const OutputDialog: React.FC<{
         return (
             <DialogShell open title={t('Could not finish')} onClose={onClose} footer={closeBtn(t('Close'))}>
                 <p className="text-xs leading-relaxed text-text-secondary">{message}</p>
+            </DialogShell>
+        );
+    }
+
+    if (kind === 'transcript') {
+        return (
+            <DialogShell
+                open
+                title={t('Save the transcript')}
+                onClose={onClose}
+                busy={busy}
+                footer={done ? closeBtn(t('Done')) : <>{closeBtn()}{primary(t('Save'), () => void run(async () => {
+                    const res = await window.electronAPI?.exportMeetingTranscript?.(meetingId, { format, includeAnswers });
+                    if (res?.ok) setDone(res.message || `${t('Saved as')} ${res.fileName}.`);
+                    else if (!res?.canceled) setError(res?.message || t('The transcript could not be saved. Try again.'));
+                }))}</>}
+            >
+                <label className="block">
+                    <span className={FIELD_LABEL}>{t('Format')}</span>
+                    <select
+                        className="mt-1 w-full rounded-lg border border-border-subtle bg-bg-input px-3 py-2 text-xs text-text-primary focus:outline-none focus:border-accent-primary"
+                        value={format}
+                        onChange={(e) => setFormat(e.target.value === 'txt' ? 'txt' : 'md')}
+                        disabled={busy || !!done}
+                    >
+                        <option value="md">{t('Markdown (.md)')}</option>
+                        <option value="txt">{t('Plain text (.txt)')}</option>
+                    </select>
+                </label>
+                <div className="mt-2">
+                    <Row label={t('Include questions and answers')}>
+                        <SettingsSwitch checked={includeAnswers} onChange={() => setIncludeAnswers((v) => !v)} label={t('Include questions and answers')} disabled={busy || !!done} />
+                    </Row>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-text-secondary">{t('The file is saved on this computer. It holds what other people said, so take care who you give it to.')}</p>
+                <ErrorLine text={error} />
+                <div role="status"><DoneLine text={done} /></div>
             </DialogShell>
         );
     }

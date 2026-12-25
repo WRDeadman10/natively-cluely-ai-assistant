@@ -7,6 +7,7 @@ import { URL } from 'url';
 import { WebSocket, WebSocketServer } from 'ws';
 import { SettingsManager } from './SettingsManager';
 import { CredentialsManager } from './CredentialsManager';
+import { isLoopbackHost, onDeviceOnly, OnDeviceRefusedError } from './onDevice/policy';
 import { PHONE_MIRROR_HTML } from './phoneMirrorClient';
 import { DOM_CONTEXT_MAX_CHARS } from '../config/constants';
 import { sanitizeContextEnvelope } from './browser-context/sanitize';
@@ -400,6 +401,9 @@ export class PhoneMirrorService {
 
   async start(opts?: { exposeOnLan?: boolean; persist?: boolean }): Promise<PhoneMirrorInfo> {
     if (this.starting) return this.starting;
+    // Asked for by hand: refused with the reason. (The boot start asks with
+    // persist: false; see below.)
+    if (opts?.exposeOnLan === true && opts.persist !== false && onDeviceOnly()) throw new OnDeviceRefusedError();
     if (this.isRunning()) {
       if (typeof opts?.exposeOnLan === 'boolean' && opts.exposeOnLan !== this.exposeOnLan) {
         return this.restart({ exposeOnLan: opts.exposeOnLan, persist: opts.persist });
@@ -407,8 +411,12 @@ export class PhoneMirrorService {
       return this.snapshot();
     }
 
-    const exposeOnLan =
+    let exposeOnLan =
       opts?.exposeOnLan ?? !!SettingsManager.getInstance().get('phoneMirrorExposeOnLan');
+    // "Keep everything on this computer": a phone is another device. The saved
+    // choice stays (the boot start passes it with persist: false) and the server
+    // runs for this computer's browser extension only.
+    if (onDeviceOnly()) exposeOnLan = false;
     this.starting = this._start(exposeOnLan, opts?.persist !== false);
     try {
       return await this.starting;
@@ -430,7 +438,16 @@ export class PhoneMirrorService {
     return this.start({ exposeOnLan: opts.exposeOnLan, persist: opts.persist });
   }
 
+  /** The on-device switch changed: leave the network, or go back to it if the user had it on. Saves nothing. */
+  async followOnDeviceSwitch(): Promise<void> {
+    if (this.starting) await this.starting.catch((): null => null);
+    if (!this.isRunning()) return;
+    const wanted = !onDeviceOnly() && !!SettingsManager.getInstance().get('phoneMirrorExposeOnLan');
+    if (wanted !== this.exposeOnLan) await this.restart({ exposeOnLan: wanted, persist: false });
+  }
+
   async setExposeOnLan(value: boolean): Promise<PhoneMirrorInfo> {
+    if (value === true && onDeviceOnly()) throw new OnDeviceRefusedError();
     // LAN exposure binds the server to 0.0.0.0 so any device on the same Wi-Fi
     // can connect with the pairing token. That is a deliberate security widening,
     // so require an explicit confirmation in the IPC handler — the per-session
@@ -1542,7 +1559,8 @@ export class PhoneMirrorService {
 
     if (persistEnabled) {
       SettingsManager.getInstance().set('phoneMirrorEnabled', true);
-      SettingsManager.getInstance().set('phoneMirrorExposeOnLan', exposeOnLan);
+      // Off the network only for as long as the on-device switch is on: not the user's saved choice.
+      if (!onDeviceOnly()) SettingsManager.getInstance().set('phoneMirrorExposeOnLan', exposeOnLan);
     }
 
     const info = await this.snapshot();
@@ -1610,7 +1628,9 @@ export class PhoneMirrorService {
   }
 
   private handleHttp(req: http.IncomingMessage, res: http.ServerResponse): void {
-    const remote = req.socket.remoteAddress || '0.0.0.0';
+    const remote = req.socket.remoteAddress || 'unknown';
+    // Until the server has moved off the network (followOnDeviceSwitch), nobody else is served.
+    if (onDeviceOnly() && !isLoopbackHost(remote)) { req.socket.destroy(); return; }
     if (!this.rateAllow(remote)) {
       res.writeHead(429, { 'Content-Type': 'text/plain', 'Retry-After': '30' });
       res.end('Too many requests');
@@ -2039,7 +2059,8 @@ export class PhoneMirrorService {
   }
 
   private handleUpgrade(req: http.IncomingMessage, socket: any, head: Buffer): void {
-    const remote = req.socket.remoteAddress || '0.0.0.0';
+    const remote = req.socket.remoteAddress || 'unknown';
+    if (onDeviceOnly() && !isLoopbackHost(remote)) { socket.destroy(); return; }
     if (!this.rateAllow(remote)) {
       socket.write('HTTP/1.1 429 Too Many Requests\r\n\r\n');
       socket.destroy();

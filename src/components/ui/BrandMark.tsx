@@ -100,6 +100,7 @@ export const BRAND_MARK_EXEMPT: Record<string, string> = {
     soniox: 'no licence-compatible mark published',
     // Keep the integration self-contained until a redistributable Qwen mark is vetted.
     qwen: 'official mark not vendored; monogram pending licence review',
+    'local-server': 'any speech server the user runs; not a brand',
 };
 
 /** True when the selector should give this row a neutral tile instead of a tint. */

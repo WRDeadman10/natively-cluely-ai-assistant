@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { addAttachment, withoutFormulaImages, MAX_ATTACHMENTS } from '../attachmentTray.mjs';
+import { addAttachment, withoutFormulaImages, withoutSent, MAX_ATTACHMENTS } from '../attachmentTray.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const shot = (n) => ({ path: `/s/${n}.png`, preview: '' });
@@ -48,9 +48,24 @@ describe('addAttachment', () => {
     assert.equal(withoutFormulaImages(plain), plain, 'unchanged, so no re-render');
   });
 
-  test('the overlay adds every attached image through it, and a page capture clears old formula images', () => {
+  test('a send takes only its own images: a screenshot taken while it waited stays for the next question', () => {
+    const before = fill([shot(1), shot(2)]);
+    const tray = fill([...before, shot(3), sheet('a', 1)]);
+    assert.deepEqual(paths(withoutSent(tray, before)), ['/s/3.png']);
+    assert.deepEqual(withoutSent(before, before), []);
+    // The two sends that wait for documents too (NativelyInterface takeDocuments, up to 5 s).
     const src = fs.readFileSync(path.resolve(__dirname, '../../components/NativelyInterface.tsx'), 'utf8');
-    assert.match(src, /import \{ addAttachment, revealsOverlay, withoutFormulaImages \} from '\.\.\/lib\/attachmentTray\.mjs';/);
+    for (const start of ['const handleWhatToSay = async', 'const handleManualSubmit = async']) {
+      const from = src.indexOf(start);
+      const body = src.slice(from, src.indexOf('await beginDirectAssist({', from));
+      assert.match(body, /await takeDocuments\(\)[\s\S]*withoutSent\(prev, \[\.\.\.attachedContext, \.\.\.currentAttachments\]\)/);
+      assert.doesNotMatch(body, /setAttachedContext\(\[\]\)/);
+    }
+  });
+
+  test('the overlay adds every attached image through it,and a page capture clears old formula images', () => {
+    const src = fs.readFileSync(path.resolve(__dirname, '../../components/NativelyInterface.tsx'), 'utf8');
+    assert.match(src, /import \{ addAttachment, revealsOverlay, withoutFormulaImages, withoutSent \} from '\.\.\/lib\/attachmentTray\.mjs';/);
     // 3 tray adds + the 2 send paths taking a screenshot still capturing (2026-11-06).
     assert.equal(src.match(/addAttachment\(/g).length, 5);
     assert.doesNotMatch(src, /\]\.slice\(-5\)|updated\.slice\(-5\)/);

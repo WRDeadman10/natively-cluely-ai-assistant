@@ -9,6 +9,8 @@ import {
 import { prepareDirectAssistPrompt } from './requestBuilder';
 import type { FallbackConfig, HealthEntry, StreamProvider } from '../llm/streamFallbackEngine';
 import { runStreamingFallback } from '../llm/streamFallbackEngine';
+import { LOCAL_VISION_FIRST_TOKEN_MS } from '../llm/liveDeadlines';
+import { isOllamaCloudModel } from '../services/onDevice/policy';
 import { DIRECT_ASSIST_LADDER_INELIGIBLE_PROVIDERS } from './types';
 import type {
   DirectAssistAttemptFailure,
@@ -188,7 +190,7 @@ export class DirectAssistService {
         true,
       );
       let idlePromise: Promise<never>;
-      const armIdleWatchdog = () => {
+      const armIdleWatchdog = (idleMs = this.streamIdleTimeoutMs) => {
         if (idleTimer !== undefined) this.timerScheduler.clear(idleTimer);
         idlePromise = new Promise<never>((_resolve, reject) => {
           idleTimer = this.timerScheduler.set(() => {
@@ -198,7 +200,7 @@ export class DirectAssistService {
             // release their socket/process immediately.
             reject(idleError);
             if (!dispatchController?.signal.aborted) dispatchController?.abort(idleError);
-          }, this.streamIdleTimeoutMs);
+          }, idleMs);
         });
         // DEFUSE. A re-arm now happens mid-await (on rung open), so the read
         // loop's in-flight race may still be holding the PREVIOUS promise when
@@ -313,11 +315,17 @@ export class DirectAssistService {
       };
 
       const transport = this.transport;
+      // A screenshot Ollama encodes itself: the first one of a session needs
+      // about a minute, and asking again only starts the encoding over.
+      const hasImages = dispatchRequest.imagePaths.length + (dispatchRequest.historyImagePaths?.length ?? 0) > 0;
+      const localVision = (rung: DirectAssistRung): boolean => hasImages && rung.provider === 'ollama' && !isOllamaCloudModel(rung.model);
+      const localVisionIdleMs = Math.max(this.streamIdleTimeoutMs, LOCAL_VISION_FIRST_TOKEN_MS + 5_000);
       const engineRungs: StreamProvider[] = rungs.map((rung) => ({
         id: rungIdOf(rung),
         name: rung.provider,
         isLocal: false,
         priority: rung.priority,
+        ...(localVision(rung) ? { ttftTimeoutMs: LOCAL_VISION_FIRST_TOKEN_MS, retryOnTimeout: false } : {}),
         // The selected provider is worth trying harder than a fallback; a
         // fallback rung buys breadth, not depth. A ladder-ineligible provider
         // (codex-cli, curl) gets the fallback (1) budget even when it IS the
@@ -352,7 +360,7 @@ export class DirectAssistService {
           // fallbackConfig.ts says this feature exists to fix. Pre-commit
           // silence is the engine's ttftTimeoutMs (35s); this is the 45s
           // post-commit silence guard the deadline hierarchy intends.
-          armIdleWatchdog();
+          armIdleWatchdog(localVision(rung) ? localVisionIdleMs : undefined);
           let delivered = false;
           try {
             for await (const chunk of transport.streamDirectAssist(dispatchRequest, signal, rung)) {

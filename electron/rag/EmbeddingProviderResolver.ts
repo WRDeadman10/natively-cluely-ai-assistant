@@ -15,6 +15,8 @@ import { probeNinerouterEmbeddingDimensions } from './ninerouterEmbeddingModels'
 import { NinerouterEmbeddingProvider } from './providers/NinerouterEmbeddingProvider';
 import { probeVoyageEmbeddingDimensions } from './voyageEmbeddingModels';
 import { STATIC_EMBEDDING_MODELS } from './embeddingCatalog';
+import { describeEmbeddingProvider } from './embeddingStatus';
+import { isLoopbackUrl, isOllamaCloudModel, onDeviceOnly } from '../services/onDevice/policy';
 
 /**
  * Models whose default output width this app has verified against the provider,
@@ -400,6 +402,17 @@ export class EmbeddingProviderResolver {
           `[EmbeddingProviderResolver] Ollama model '${ollamaModel}' has no measured dimensions `
           + `(got ${String(dims)}) — skipping it rather than guessing a width and stamping a wrong embedding space.`
         );
+      }
+    }
+    // "Keep everything on this computer": only what embeds here, on this
+    // computer's own address, and never an Ollama model Ollama runs in its cloud.
+    // The pinned choice stays pinned: it is used again when the switch is off.
+    if (onDeviceOnly()) {
+      const staysHere = (c: IEmbeddingProvider): boolean => c.name === 'ollama'
+        ? isLoopbackUrl(ollamaUrl) && !isOllamaCloudModel(c.model)
+        : describeEmbeddingProvider(c).location === 'on-device';
+      for (let i = candidates.length - 1; i >= 0; i--) {
+        if (!staysHere(candidates[i])) { candidates.splice(i, 1); embeddingsDenied = true; }
       }
     }
     // ── An explicit choice outranks the chain ────────────────────────────────

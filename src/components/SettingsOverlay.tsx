@@ -13,6 +13,8 @@ import {
     Star, AlertCircle, Gift, Smartphone, Cpu, Shield, Code2, Boxes, Languages, Volume2, KeyRound, Loader2, CornerDownRight, PanelBottomClose, PanelBottomDashed, Maximize2, TriangleAlert, MicOff,
     Plug, AppWindow, HardDriveDownload, Share2
 } from 'lucide-react';
+import { InterviewSettings } from './settings/interview/InterviewSettings';
+import { OnDeviceCard } from './settings/OnDeviceCard';
 import { AutoAnswerIcon } from './AutoAnswerIcon';
 import { HiCreditCard } from 'react-icons/hi2';
 import { analytics } from '../lib/analytics/analytics.service';
@@ -21,6 +23,7 @@ import { ErrorBoundary } from './ErrorBoundary';
 import { HelpSettings } from './settings/HelpSettings';
 import { AIProvidersSettings, AIP_CSS, AipModelList, AipPassedCheck } from './settings/AIProvidersSettings';
 import { SpeechDictionarySettings } from './settings/SpeechDictionarySettings';
+import { LocalServerSpeechSettings } from './settings/LocalServerSpeechSettings';
 import { RoomSpeakersSettings } from './settings/RoomSpeakersSettings';
 import { FollowMicDeviceSettings } from './settings/FollowMicDeviceSettings';
 import { PlansSettings } from './settings/PlansSettings';
@@ -463,6 +466,7 @@ const ProviderSelect: React.FC<ProviderSelectProps> = ({ value, options, onChang
    direction rather than guessing. Keep in sync with the <nav> below. */
 const SETTINGS_NAV_ORDER = [
     'general',
+    'interview',
     'plans',
     'ai-providers',
     'retrieval',
@@ -835,6 +839,10 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     const [autoAnswerAccess, setAutoAnswerAccess] = useState<{ basis: 'pro' | 'sharing' | 'none'; uploads: boolean } | null>(null);
     // False in builds without the premium submodule: the Auto Answer rows are hidden.
     const [autoAnswerAvailable, setAutoAnswerAvailable] = useState(true);
+    // Only in those same builds: What to Answer pressed for you (handsFreeAnswers.ts).
+    const [handsFree, setHandsFree] = useState({ available: false, enabled: false });
+    // The user's answer-bank.json (services/answerBank): the row shows only when it holds something.
+    const [answerBank, setAnswerBank] = useState({ count: 0, enabled: false });
     /** Bumped by the first turn-on: Intelligence scrolls to its Auto Answer section once, then resets it. */
     const [autoAnswerFocus, setAutoAnswerFocus] = useState(0);
     const [autoAnswerDialog, setAutoAnswerDialog] = useState<null | 'free' | 'pro' | 'intro'>(null);
@@ -1006,7 +1014,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     // Active STT provider — declared here (not with the rest of the STT
     // settings below) because the local-model language-capability effect and
     // memo that follow depend on it.
-    const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech'>('none');
+    const [sttProvider, setSttProvider] = useState<'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'local-server' | 'apple-speech'>('none');
 
     // Declared here for the same reason sttProvider is: the NVIDIA
     // language-capability memo below reads it, and which languages that model
@@ -1712,6 +1720,15 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     // live only for an edit, as the key's is, and which of them just saved.
     const [savedAzureRegion, setSavedAzureRegion] = useState('eastus');
     const [savedOpenaiBaseUrl, setSavedOpenaiBaseUrl] = useState('');
+    // The models listening now, for the Dictionary card: not each of them takes a word
+    // list. An OpenAI server of the user's own always takes it, so it names none.
+    const speechModelIds = useMemo((): string[] => {
+        if (sttProvider === 'openai') return isDefaultOpenAiSttBase(savedOpenaiBaseUrl) ? [sttModels.openai] : [];
+        if (sttProvider !== 'local-whisper' || !localWhisperConfig) return [];
+        const { enabled, micModelId, systemModelId, globalModelId } = localWhisperConfig;
+        const main = globalModelId || 'Xenova/whisper-tiny.en'; // main.ts createSTTProvider's default
+        return enabled ? [micModelId || main, systemModelId || main] : [main];
+    }, [sttProvider, savedOpenaiBaseUrl, sttModels.openai, localWhisperConfig]);
     const [sttFieldSaved, setSttFieldSaved] = useState<'region' | 'baseUrl' | null>(null);
     const sttFieldSavedTimer = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const markSttFieldSaved = (field: 'region' | 'baseUrl') => {
@@ -1823,7 +1840,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         return () => unsubscribe();
     }, []); // mount-once: isOpen is checked inside the callback
 
-    const handleSttProviderChange = async (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech') => {
+    const handleSttProviderChange = async (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'local-server' | 'apple-speech') => {
         setSttProvider(provider);
         setIsSttDropdownOpen(false);
         setSttTestStatus('idle');
@@ -2044,7 +2061,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
     };
 
     const handleTestSttConnection = async () => {
-        if (sttProvider === 'none' || sttProvider === 'google' || sttProvider === 'natively' || sttProvider === 'local-whisper' || sttProvider === 'apple-speech') return;
+        if (sttProvider === 'none' || sttProvider === 'google' || sttProvider === 'natively' || sttProvider === 'local-whisper' || sttProvider === 'local-server' || sttProvider === 'apple-speech') return;
         const keyMap: Record<string, string> = {
             groq: sttGroqKey, openai: sttOpenaiKey, deepgram: sttDeepgramKey,
             elevenlabs: sttElevenLabsKey, azure: sttAzureKey, ibmwatson: sttIbmKey,
@@ -2168,7 +2185,10 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
         return () => window.removeEventListener('keydown', handler);
     }, [isOpen, isPreviewingOpacity, onClose]);
 
-
+    // Read again on each visit to General: Interview edits the bank and has the same switch.
+    useEffect(() => {
+        if (isOpen && activeTab === 'general') window.electronAPI?.answerBankStatus?.().then(setAnswerBank).catch(() => { });
+    }, [isOpen, activeTab]);
 
     useEffect(() => {
         if (isOpen) {
@@ -2179,6 +2199,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
             if (window.electronAPI?.getOpenAtLogin) {
                 window.electronAPI.getOpenAtLogin().then(setOpenOnLogin);
             }
+            window.electronAPI?.getHandsFreeAnswers?.().then(setHandsFree).catch(() => { });
             if (isWindows && window.electronAPI?.getStealthShortcutGuard) {
                 window.electronAPI.getStealthShortcutGuard().then(setShortcutGuard).catch(() => { });
             }
@@ -2544,6 +2565,13 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                         <Monitor size={16} /> {t('General')}
                                     </button>
                                     <button
+                                        onClick={() => setActiveTab('interview')}
+                                        className={navItemClass(activeTab === 'interview')}
+                                    >
+                                        {activeTab === 'interview' && navActivePill}
+                                        <Briefcase size={16} /> {t('Interview')}
+                                    </button>
+                                    <button
                                         data-guide="nav-plans"
                                         onClick={() => { plansFromSidebarRef.current = true; setActiveTab('plans'); }}
                                         className={navItemClass(activeTab === 'plans' || activeTab === 'natively-api' || activeTab === 'natively-pro')}
@@ -2701,6 +2729,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                             {activeTab === 'general' && (
                                 <SettingsMotionReady.Provider value={generalMotionReady}>
                                 <div className="space-y-6 animated fadeIn">
+                                    <OnDeviceCard onOpenTab={setActiveTab} />
                                     <div className="space-y-3.5">
                                         <div data-settings-stagger>
                                             <h3 className="settings-heading text-text-primary mb-1">{t('General settings')}</h3>
@@ -2908,6 +2937,69 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                             }
                                                         }}
                                                         className={autoAnswerEnabled ? 'bg-accent-primary border border-transparent' : 'bg-bg-toggle-switch border border-border-muted'}
+                                                    />
+                                                </div>
+                                                )}
+
+                                                {/* Hands-free answers: builds without premium/ only */}
+                                                {handsFree.available && (
+                                                <div className="flex items-center justify-between px-4 py-3">
+                                                    <div className="flex items-center gap-4">
+                                                        <div className="w-10 h-10 bg-bg-settings-tile rounded-lg border border-border-subtle text-text-primary flex items-center justify-center shrink-0">
+                                                            <AutoAnswerIcon size={20} />
+                                                        </div>
+                                                        <div>
+                                                            <h3 className="settings-title text-text-primary">{t('Hands-free answers')}</h3>
+                                                            <p className="text-xs text-text-secondary mt-0.5">{t('Presses What to Answer for you when the other person finishes a question. Each answer uses your AI provider.')}</p>
+                                                        </div>
+                                                    </div>
+                                                    <SettingsToggle
+                                                        checked={handsFree.enabled}
+                                                        label={t('Hands-free answers')}
+                                                        onChange={async () => {
+                                                            const previous = handsFree;
+                                                            const enabled = !previous.enabled;
+                                                            setHandsFree({ ...previous, enabled }); // Optimistic
+                                                            const result = await window.electronAPI?.setHandsFreeAnswers?.(enabled).catch(() => null);
+                                                            if (!result?.success) {
+                                                                setHandsFree(previous);
+                                                                console.error('[Settings] Failed to set hands-free answers');
+                                                            }
+                                                        }}
+                                                        className={handsFree.enabled ? 'bg-accent-primary border border-transparent' : 'bg-bg-toggle-switch border border-border-muted'}
+                                                    />
+                                                </div>
+                                                )}
+
+                                                {/* Answer bank: the user's own points for likely questions */}
+                                                {answerBank.count > 0 && (
+                                                <div className="flex items-center justify-between px-4 py-3">
+                                                    <div className="flex items-center gap-4">
+                                                        <div className="w-10 h-10 bg-bg-settings-tile rounded-lg border border-border-subtle text-text-primary flex items-center justify-center shrink-0">
+                                                            <AutoAnswerIcon size={20} />
+                                                        </div>
+                                                        <div>
+                                                            <h3 className="settings-title text-text-primary">{t('Answer bank')}</h3>
+                                                            <p className="text-xs text-text-secondary mt-0.5">
+                                                                {answerBank.count} {t('prepared topics, matched on this computer and answered in fresh words.')}{' '}
+                                                                <button type="button" className="underline hover:text-text-primary" onClick={() => setActiveTab('interview')}>{t('Edit topics')}</button>
+                                                            </p>
+                                                        </div>
+                                                    </div>
+                                                    <SettingsToggle
+                                                        checked={answerBank.enabled}
+                                                        label={t('Answer bank')}
+                                                        onChange={async () => {
+                                                            const previous = answerBank;
+                                                            const enabled = !previous.enabled;
+                                                            setAnswerBank({ ...previous, enabled }); // Optimistic
+                                                            const result = await window.electronAPI?.answerBankSetEnabled?.(enabled).catch(() => null);
+                                                            if (!result?.success) {
+                                                                setAnswerBank(previous);
+                                                                console.error('[Settings] Failed to set the answer bank');
+                                                            }
+                                                        }}
+                                                        className={answerBank.enabled ? 'bg-accent-primary border border-transparent' : 'bg-bg-toggle-switch border border-border-muted'}
                                                     />
                                                 </div>
                                                 )}
@@ -3899,6 +3991,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                                neither lobehub nor simple-icons — see the README). `isMac` is the same
                                                                platform source the rest of this panel uses. */
                                                             { id: 'local-whisper', label: 'Local Models', badge: null, desc: t('Privacy-first: runs 100% on your device'), color: 'green', icon: <BrandMark provider={isMac ? 'apple' : 'microsoft'} />, neutralTile: true },
+                                                            { id: 'local-server', label: 'Local speech server', badge: null, desc: t('A speech server you run on this computer'), color: 'green', icon: <BrandMonogram name="Local server" /> },
                                                         ]}
                                                     />
                                                 </div>
@@ -3955,7 +4048,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                                 exactly like a model key does in AI Providers. Keyed on the
                                                 provider: every key-backed provider shares this card, so
                                                 without a key it would never remount — and never swap. */}
-                                            {sttProvider !== 'google' && sttProvider !== 'local-whisper' && sttProvider !== 'apple-speech' && sttProvider !== 'natively' && sttProvider !== 'none' && (() => {
+                                            {sttProvider !== 'google' && sttProvider !== 'local-whisper' && sttProvider !== 'local-server' && sttProvider !== 'apple-speech' && sttProvider !== 'natively' && sttProvider !== 'none' && (() => {
                                                 const providerName = sttProvider === 'nvidia_nim' ? 'Nvidia Nim' : sttProvider === 'groq' ? 'Groq' : sttProvider === 'openai' ? 'OpenAI STT' : sttProvider === 'elevenlabs' ? 'ElevenLabs' : sttProvider === 'azure' ? 'Azure' : sttProvider === 'ibmwatson' ? 'IBM Watson' : sttProvider === 'soniox' ? 'Soniox' : sttProvider === 'qwen' ? 'Qwen ASR' : 'Deepgram';
                                                 const keyValue = sttProvider === 'nvidia_nim' ? sttNvidiaNimKey
                                                     : sttProvider === 'groq' ? sttGroqKey
@@ -4285,6 +4378,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                             {sttProvider === 'apple-speech' && (
                                                 <p className="text-xs text-text-secondary settings-swap-in">{t('Transcribes on this Mac. “Auto” follows your system language.')}</p>
                                             )}
+                                            {sttProvider === 'local-server' && <LocalServerSpeechSettings />}
                                             {/* Local Whisper Model Panel */}
                                             {sttProvider === 'local-whisper' && (
                                                 <div className="settings-swap-in">
@@ -4724,7 +4818,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                             </div>
 
                                             {/* ── Dictionary ── under the devices, above the mute row. */}
-                                            <SpeechDictionarySettings sttProvider={sttProvider} />
+                                            <SpeechDictionarySettings sttProvider={sttProvider} sttModelIds={speechModelIds} />
 
                                             {/* Follow the meeting app's mute: while Zoom, Teams or Meet shows
                                                 you muted, your mic is transcribed as silence. Natively only
@@ -4847,6 +4941,7 @@ const SettingsOverlay: React.FC<SettingsOverlayProps> = ({
                                 />
                             )}
 
+                            {activeTab === 'interview' && <InterviewSettings />}
                             {isIntelligenceTab(activeTab) && (
                                 <IntelligenceSettings
                                     autoAnswerFocus={autoAnswerFocus}

@@ -73,6 +73,9 @@ export interface StreamProvider {
   /** Optional per-rung attempt budget. Overrides cfg.maxAttempts for THIS rung
    *  only — the selected provider is worth trying harder than a fallback. */
   maxAttempts?: number;
+  /** false: a first token that did not come in time ends this rung. For a model
+   *  on this computer, asking again only starts the same encoding over. */
+  retryOnTimeout?: boolean;
 }
 
 export interface HealthEntry {
@@ -192,6 +195,8 @@ export function isImageRefusalMessage(message: string): boolean {
  */
 export function classifyStreamError(err: any, timedOut: boolean): StreamErrorClass {
   if (timedOut) return 'timeout';
+  // Worded for the reader (localAnswerNotice.ts): the cause has the facts.
+  if (err?.name === 'LocalAnswerError' && err.cause) return classifyStreamError(err.cause, false);
   const msg = String(err?.message || err || '').toLowerCase();
   const status = Number((err && (err.status ?? err.statusCode ?? err.code)) || 0);
   if (
@@ -724,7 +729,8 @@ export async function* runStreamingFallback(
           providerFatal = true;
         } else {
           // Transient (timeout/rate/network/server/unknown) → backoff + retry.
-          if (attempt >= rungMaxAttempts) {
+          if (cls === 'timeout' && provider.retryOnTimeout === false) providerFatal = true;
+          if (attempt >= rungMaxAttempts || providerFatal) {
             markUnhealthy(health, provider.id, cfg.transientCooldownMs, now());
           } else {
             const ceiling = Math.min(cfg.backoffInitialMs * Math.pow(2, attempt), cfg.backoffMaxMs);

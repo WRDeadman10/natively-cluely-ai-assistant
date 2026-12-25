@@ -279,7 +279,8 @@ test('AppState routes both public entry points through the queue', async () => {
 
     assert.match(
         mainSource,
-        /public startMeeting\([^)]*\): Promise<void> \{\s*return this\._meetingLifecycle\.start\(/,
+        // 2026-12-25: first a running practice interview is asked to stop, through the same queue.
+        /public startMeeting\([^)]*\): Promise<void> \{\s*this\.practiceMakesWay\(metadata\);\s*return this\._meetingLifecycle\.start\(/,
         'startMeeting must delegate to the lifecycle queue'
     );
     assert.match(

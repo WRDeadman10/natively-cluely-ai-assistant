@@ -19,6 +19,7 @@ import * as path from 'path';
 import type { ExtensionManifest } from './ExtensionManifest';
 import type { PermissionBroker } from './PermissionBroker';
 import type { ExtensionLogger, RankedCandidate, RerankCandidate } from './types';
+import { isLoopbackHost, onDeviceOnly, OnDeviceRefusedError } from '../onDevice/policy';
 import {
   DEFAULT_DISPOSE_TIMEOUT_MS,
   DEFAULT_INIT_TIMEOUT_MS,
@@ -570,6 +571,8 @@ class UtilityProcessExtensionHost implements ExtensionHost {
       if (url.protocol !== 'http:' && url.protocol !== 'https:') {
         throw new Error(`network request used an unsupported protocol ${url.protocol}`);
       }
+      // The user's switch outranks any host the manifest was granted.
+      if (onDeviceOnly() && !isLoopbackHost(url.hostname)) throw new OnDeviceRefusedError();
       const port = url.port ? Number(url.port) : (url.protocol === 'https:' ? 443 : 80);
       const decision = this.options.broker.decide(grant, { kind: 'network.connect', host: url.hostname, port });
       if (!decision.allowed) {

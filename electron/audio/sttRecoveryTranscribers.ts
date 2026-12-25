@@ -21,6 +21,8 @@ import {
     type ReplayOptions,
     type SttSource,
 } from './sttGapRecovery';
+import { onDeviceOnly } from '../services/onDevice/policy';
+import { onDeviceSpeechRefusal } from '../services/onDevice/speech';
 
 /** How fast each kind of provider is fed (times real time). */
 const SPEED: Record<string, number> = {
@@ -51,6 +53,8 @@ function speakerOf(source: SttSource): 'interviewer' | 'user' {
 
 /** A private instance of provider `id`, or null when it is not set up. */
 function createInstance(id: string, source: SttSource, cm: any, sm: any): ReplayableStt | null {
+    // Whatever asked for it: no cloud instance while everything stays on this computer.
+    if (onDeviceSpeechRefusal(id, cm.getOpenAiSttBaseUrl?.())) return null;
     const speaker = speakerOf(source);
     let stt: any = null;
     switch (id) {
@@ -96,6 +100,12 @@ function createInstance(id: string, source: SttSource, cm: any, sm: any): Replay
             const region = id === 'azure' ? cm.getAzureRegion?.() : id === 'ibmwatson' ? cm.getIbmWatsonRegion?.() : undefined;
             const model = id === 'groq' ? cm.getGroqSttModel?.() : undefined;
             if (key) { const { RestSTT } = require('./RestSTT'); stt = new RestSTT(id, key, model, region, `${speaker}-recovery`); }
+            break;
+        }
+        // Dictation only: the recovery plan never names it.
+        case 'local-server': {
+            const { LocalServerSTT } = require('./LocalServerSTT');
+            stt = new LocalServerSTT({ url: sm.get?.('localSpeechServerUrl') ?? '', model: sm.get?.('localSpeechServerModel') ?? '' });
             break;
         }
         case 'local-whisper': {
@@ -150,7 +160,7 @@ export function currentRecoveryPlan(source: SttSource, ctx: RecoveryContext): Re
     return planRecoveryTranscribers({
         primaryProvider: cm.getSttProvider(),
         effectiveProvider: ctx.effectiveProvider,
-        localOnly: ctx.localOnly,
+        localOnly: ctx.localOnly || onDeviceOnly(),
         configuredCloud: CLOUD_KEYS.filter(([, key]) => !!key(cm)).map(([id]) => id),
         localModelAvailable: !!modelId && localModelOnDisk(modelId),
     });

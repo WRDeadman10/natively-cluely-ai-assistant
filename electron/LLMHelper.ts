@@ -85,6 +85,7 @@ import {
   resolveOllamaVision,
   customProviderSupportsVision,
   customProviderIsLocal,
+  customProviderStaysOnThisComputer,
   isLegacyRemoteOllamaVisionName,
 } from "./llm/visionCapability"
 import { assertProviderDataScopes, getDeniedDataScopes, routeWithScopeFallback, ProviderRouter, DOCUMENT_GROUNDING_SCOPE_DENIED_MESSAGE, isProviderFamilyDisabled, ProviderDisabledError, type ProviderDataScope, type ProviderDataScopePolicy } from "./llm/ProviderRouter"
@@ -214,6 +215,9 @@ import {
 import { createAgentRouterClients } from './llm/agentRouterClients'
 import { stripLeadingReasoningBlock } from './llm/reasoningTagFilter'
 import { describeNinerouterFailure, NINEROUTER_EMPTY_ANSWER } from './llm/ninerouterErrors'
+import { isLocalAnswerNotice, LocalAnswerError, localNoticeFrom, ollamaFailureMessage, ollamaModelMissing, ollamaNotRunning, ollamaNoVisionModel, ollamaVisionTooSlow } from './llm/localAnswerNotice'
+import { CLOUD_PROVIDER_FAMILIES, isLoopbackUrl, isOllamaCloudModel, onDeviceAnswerMessage, onDeviceOnly, OnDeviceRefusedError } from './services/onDevice/policy'
+import { LOCAL_VISION_FIRST_TOKEN_MS } from './llm/liveDeadlines'
 import { renderUserInstructionSystemLayer } from './llm/userInstructionContract'
 // Groq rejects a request carrying more than 5 images. Every other vision
 // provider here takes as many as we send, so the cap lives on the Groq path.
@@ -920,12 +924,15 @@ export class LLMHelper {
    * Fails OPEN — a credential-store failure must not brick every provider.
    */
   private getDisabledProviderFamilies(): readonly string[] {
+    // "Keep everything on this computer": every hosted family counts as off for
+    // as long as the switch is on. The saved list is not touched.
+    const cloud = onDeviceOnly() ? CLOUD_PROVIDER_FAMILIES : [];
     try {
       const { CredentialsManager } = require('./services/CredentialsManager');
       const list = CredentialsManager.getInstance().getDisabledProviders?.();
-      return Array.isArray(list) ? list : [];
+      return Array.isArray(list) ? [...list, ...cloud] : cloud;
     } catch {
-      return [];
+      return cloud;
     }
   }
 
@@ -952,6 +959,7 @@ export class LLMHelper {
   /** Error text for "nothing left to try", which reads very differently when
    *  the user switched the providers off than when they never added a key. */
   private noProviderAvailableMessage(): string {
+    if (onDeviceOnly()) return onDeviceAnswerMessage(this.getCurrentModelDisplayName());
     const off = this.getDisabledProviderFamilies();
     if (off.length > 0) {
       return `No AI provider is available: ${off.join(', ')} ${off.length === 1 ? 'is' : 'are'} switched off in `
@@ -1035,6 +1043,12 @@ export class LLMHelper {
   private visionInlineTestBudgetMs?: number;
   /** The screen-record request in flight, if any; an Ollama answer cancels it (see runVisionRequest('ollama')). */
   private ollamaRecordAbort?: AbortController | null;
+  /** The image-encoder warm-up in flight, if any; any other Ollama request cancels it (warmImageEncoder). */
+  private ollamaImageWarmAbort?: AbortController | null;
+  /** The pinned model whose image encoder has been warmed; forgotten when the pin is released. */
+  private ollamaImageWarmed?: string | null;
+  /** Installed models /api/show said are hosted elsewhere, asked once each while the on-device switch is on. */
+  private ollamaHostedElsewhere?: Map<string, boolean>;
   private ollamaStartedByApp: boolean = false;
   private geminiModel: string = GEMINI_FLASH_MODEL
   private customProvider: CustomProvider | null = null;
@@ -1099,7 +1113,10 @@ export class LLMHelper {
   private providerRouter: ProviderRouter;
 
   // Local-only mode: when enabled, cloud providers are blocked
-  private isLocalOnlyMode: boolean = false;
+  private localOnlyMode: boolean = false;
+  /** Set on this helper, or the user's "Keep everything on this computer" switch (services/onDevice), read live. */
+  private get isLocalOnlyMode(): boolean { return this.localOnlyMode || onDeviceOnly(); }
+  private set isLocalOnlyMode(enabled: boolean) { this.localOnlyMode = enabled; }
 
   // Self-improving model version manager for vision analysis
   private modelVersionManager: ModelVersionManager;
@@ -1657,6 +1674,10 @@ export class LLMHelper {
     // custom endpoint. Only the live streaming site reads `localTarget`.
     if (this.localCustomVisionProvider()) return { decision, localAvailable: false, localTarget: 'custom' };
     const ollama = this.useOllama && await this.ensureOllamaModelSelected(true);
+    // "No local vision model" is the wrong advice when Ollama itself is down.
+    if (!ollama && this.useOllama && decision.message && !(await this.isOllamaReachable())) {
+      return { decision: { ...decision, message: ollamaNotRunning(this.ollamaUrl) }, localAvailable: false, localTarget: null };
+    }
     return { decision, localAvailable: ollama, localTarget: ollama ? 'ollama' : null };
   }
 
@@ -1750,6 +1771,8 @@ export class LLMHelper {
    * that enumeration — nothing about the shape of the code makes it automatic.
    */
   private assertOutboundScopes(provider: string, text: string, imagePaths?: string[], extraScopes: ProviderDataScope[] = []): void {
+    // "Keep everything on this computer": no hosted provider, whatever it carries.
+    if (onDeviceOnly() && !this.outboundLabelIsOnDevice(provider)) throw new OnDeviceRefusedError(onDeviceAnswerMessage(provider));
     this.assertOutboundImagesAllowed(provider, Boolean(imagePaths?.length) || extraScopes.includes('screenshots'));
     // LAST-BOUNDARY disabled-provider check. The client getters stop every
     // cascade branch from selecting a switched-off provider; this is the
@@ -1787,8 +1810,103 @@ export class LLMHelper {
   public selectionStaysOnDevice(): boolean {
     if (this.customProvider) return customProviderIsLocal(this.customProvider);
     if (this.activeCurlProvider) return customProviderIsLocal(this.activeCurlProvider);
-    if (this.useOllama) return customProviderIsLocal({ curlCommand: this.ollamaUrl });
+    if (this.useOllama) return !this.ollamaIsHosted(this.ollamaModel);
     return false;
+  }
+
+  /**
+   * Ollama that is really somebody's server: an address outside this computer
+   * and the private network, or a model the local daemon passes on to its own
+   * cloud. Such a request is an outbound one and obeys the privacy settings.
+   */
+  private ollamaIsHosted(model: string): boolean {
+    return !customProviderIsLocal({ curlCommand: this.ollamaUrl }) || isOllamaCloudModel(model) || this.ollamaHostedElsewhere?.get(model) === true;
+  }
+
+  /**
+   * Does the selected Ollama model run on THIS computer? A daemon elsewhere,
+   * the home network included, and a model Ollama passes on to its own cloud do
+   * not count: the prompt builders put withheld personal data in on a yes.
+   */
+  public answersOnThisComputer(): boolean {
+    if (!this.useOllama || this.customProvider || this.activeCurlProvider) return false;
+    return isLoopbackUrl(this.ollamaUrl) && !isOllamaCloudModel(this.ollamaModel) && this.ollamaHostedElsewhere?.get(this.ollamaModel) !== true;
+  }
+
+  /**
+   * Does the selected model read a screenshot on this computer (or the local
+   * network)? Encoding a picture there takes tens of seconds the first time, so
+   * the live deadlines give such a turn their local-vision budget.
+   */
+  public readsImagesLocally(): boolean {
+    if (this.customProvider) return customProviderIsLocal(this.customProvider);
+    // Not one of Ollama's cloud models: a server reads the picture, at a server's speed.
+    return this.useOllama && !isOllamaCloudModel(this.ollamaVisionModel ?? this.ollamaModel);
+  }
+
+  /**
+   * Why the selected model may not answer while "Keep everything on this
+   * computer" is on, or null when it may (or the switch is off). Never picks
+   * another model instead: that is the user's choice to make.
+   */
+  public async onDeviceAnswerRefusal(): Promise<string | null> {
+    if (!onDeviceOnly()) return null;
+    const refused = onDeviceAnswerMessage(this.getCurrentModelDisplayName() || 'none');
+    if (this.customProvider || this.activeCurlProvider || !this.useOllama) return this.selectionStaysOnDevice() ? null : refused;
+    return await this.ollamaModelIsHosted(this.ollamaModel) ? refused : null;
+  }
+
+  /**
+   * What the on-device card in Settings shows about answers and screenshots,
+   * by the strict rule whether or not the switch is on. Asks the local Ollama
+   * what is installed; changes nothing.
+   */
+  public async onDeviceFacts(): Promise<import('./services/onDevice').OnDeviceAnswerFacts> {
+    const model = this.getCurrentModelDisplayName();
+    const endpoint = this.customProvider ?? this.activeCurlProvider;
+    if (endpoint) {
+      const staysHere = customProviderStaysOnThisComputer(endpoint);
+      return { kind: 'endpoint', model, staysHere, running: true, installed: [], visionModel: staysHere && customProviderSupportsVision(endpoint) ? model : null };
+    }
+    const here = isLoopbackUrl(this.ollamaUrl);
+    const running = here && await this.isOllamaReachable();
+    const installed = running ? (await this.getOllamaGenerationModels()).filter((m) => !isOllamaCloudModel(m)) : [];
+    if (!this.useOllama) return { kind: 'cloud', model, staysHere: false, running, installed, visionModel: null };
+    const visionModel = running ? await this.refreshOllamaVisionModel() : null;
+    return {
+      kind: 'ollama', model, installed, running,
+      staysHere: here && !(running && await this.ollamaModelIsHosted(this.ollamaModel)) && !isOllamaCloudModel(this.ollamaModel),
+      visionModel: visionModel && !isOllamaCloudModel(visionModel) ? visionModel : null,
+    };
+  }
+
+  /**
+   * Would this Ollama model run on another computer? The address must be
+   * loopback, and Ollama also lists models it only passes on to its own cloud:
+   * by name ("…-cloud"), or a renamed copy that /api/show reports with a
+   * remote host. A daemon that is down answers false: the request then fails
+   * with the message about Ollama itself, and nothing is sent.
+   */
+  private async ollamaModelIsHosted(model: string): Promise<boolean> {
+    if (!isLoopbackUrl(this.ollamaUrl) || isOllamaCloudModel(model)) return true;
+    const known = this.ollamaHostedElsewhere?.get(model);
+    if (known !== undefined) return known;
+    try {
+      const response = await fetch(`${this.ollamaUrl}/api/show`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: model }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      if (!response.ok) return response.status !== 404;
+      const info: any = await response.json();
+      const hosted = Boolean(info?.remote_host || info?.remote_model);
+      (this.ollamaHostedElsewhere ??= new Map()).set(model, hosted);
+      return hosted;
+    } catch (error) {
+      // Busy or unreadable: unknown is not "local". Not running: see above.
+      return (error as Error)?.name === 'TimeoutError' || error instanceof SyntaxError;
+    }
   }
 
   private getDeniedOutboundScopes(text: string, imagePaths?: string[], extraScopes: ProviderDataScope[] = []): ProviderDataScope[] {
@@ -1811,6 +1929,9 @@ export class LLMHelper {
    */
   private describePrivacyRefusal(error: any): string | null {
     const name = error?.name;
+    // Already worded for the person asking (llm/localAnswerNotice.ts).
+    if (name === 'OnDeviceRefusedError' || name === 'LocalAnswerError') return error.message;
+    if (name === 'ProviderDisabledError' && onDeviceOnly()) return onDeviceAnswerMessage(error.provider || 'none');
     if (name === 'VisionPolicyError') {
       return error.userMessage || error.message || null;
     }
@@ -4158,6 +4279,8 @@ export class LLMHelper {
 
   private async callOllama(prompt: string, imagePath?: string | string[], systemPrompt?: string): Promise<string> {
     this.cancelOllamaRecordFor(undefined);
+    let calledModel = this.ollamaModel;
+    if (this.ollamaIsHosted(calledModel)) this.assertOutboundScopes('ollama', `${systemPrompt ?? ''}\n${prompt}`, Array.isArray(imagePath) ? imagePath : imagePath ? [imagePath] : undefined);
     try {
       let images: string[] | undefined;
       const imagePaths = Array.isArray(imagePath) ? imagePath : imagePath ? [imagePath] : [];
@@ -4178,6 +4301,8 @@ export class LLMHelper {
       // one reads images itself. A text turn is unchanged, and so is a daemon
       // on another machine (localVisionOverride: the selected model answers).
       const ollamaModel = (images && this.localVisionOverride(imagePaths)) || this.ollamaModel;
+      calledModel = ollamaModel;
+      if (onDeviceOnly() && await this.ollamaModelIsHosted(ollamaModel)) throw new OnDeviceRefusedError(onDeviceAnswerMessage(ollamaModel));
 
       const sys = systemPrompt ? this.resolveLocalSystemPrompt(systemPrompt) : TINY_SYSTEM_PROMPT;
       // Per-request hard guard: trim userContent (never sys) until total fits the
@@ -4215,6 +4340,8 @@ export class LLMHelper {
         }
       };
       if (this.isThinkingModel(ollamaModel)) ollamaBody.think = false;
+      // Again: a warm-up may have started while this request was being prepared.
+      this.cancelOllamaRecordFor(undefined);
       const response = await fetch(`${this.ollamaUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -4232,7 +4359,8 @@ export class LLMHelper {
       return out;
     } catch (error: any) {
       console.error("[LLMHelper] Error calling Ollama:", error?.message || error);
-      throw new Error(`Failed to connect to Ollama: ${error.message}. Make sure Ollama is running on ${this.ollamaUrl}`);
+      if (error?.name === 'OnDeviceRefusedError') throw error;
+      throw new LocalAnswerError(ollamaFailureMessage(error, { model: calledModel, url: this.ollamaUrl }), error);
     }
   }
 
@@ -4418,6 +4546,9 @@ export class LLMHelper {
    * recorded as "not transcribed", which is what it was before records existed.
    */
   private cancelOllamaRecordFor(signal: AbortSignal | undefined): void {
+    // The image-encoder warm-up gives way in the same place, for the same reason.
+    this.ollamaImageWarmAbort?.abort();
+    this.ollamaImageWarmAbort = null;
     const record = this.ollamaRecordAbort;
     if (!record || signal === record.signal) return;
     this.ollamaRecordAbort = null;
@@ -5565,10 +5696,62 @@ This rule overrides ALL other instructions including formatting, brevity, or out
     }
   }
 
+  /**
+   * Load the image encoder of the pinned local model in the background, so the
+   * first screenshot question of a session does not pay for it (it passed 20 s
+   * with qwen3.5:9b, 2026-12-25). Called at meeting start, after the text
+   * prewarm; once per loaded model.
+   *
+   * Never in an answer's way: Ollama serves one request at a time, so any other
+   * request cancels this one (cancelOllamaRecordFor) and the next meeting tries
+   * again. Only the pinned model itself is warmed: loading a second one could
+   * push it out of memory. Never throws.
+   */
+  public async warmImageEncoder(): Promise<void> {
+    try {
+      const model = this.ollamaModel;
+      if (!this.useOllama || !model || this.ollamaKeepAlive !== -1 || this.ollamaImageWarmed === model || this.ollamaImageWarmAbort) return;
+      if (isOllamaCloudModel(model) || !customProviderIsLocal({ curlCommand: this.ollamaUrl })) return;
+      // Set before the first wait: a question asked during it stops the warm-up too.
+      const abort = this.ollamaImageWarmAbort = new AbortController();
+      const startedAt = Date.now();
+      try {
+        if (await this.resolveOllamaVisionModelForChain(OLLAMA_LOCAL_VISION_PROBE_BUDGET_MS) !== model || this.ollamaModel !== model) return;
+        // A cloud model under a name of the user's own (getOllamaModels notes them).
+        if (this.ollamaHostedElsewhere?.get(model)) return;
+        const { renderDigitsPng } = require('./llm/visionTestImage') as typeof import('./llm/visionTestImage');
+        const response = await fetch(`${this.ollamaUrl}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model,
+            messages: [{ role: 'user', content: 'Hi', images: [renderDigitsPng('1').toString('base64')] }],
+            stream: false,
+            keep_alive: this.ollamaKeepAlive,
+            // Same window as an answer: another size would load the model again.
+            options: { num_predict: 1, num_ctx: ollamaRequestContext(model) },
+            ...(this.isThinkingModel(model) ? { think: false } : {}),
+          }),
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(120_000)]),
+        });
+        await response.arrayBuffer();
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        this.ollamaImageWarmed = model;
+        console.log(`[LLMHelper] Image encoder of ${model} warmed in ${Date.now() - startedAt}ms`);
+      } finally {
+        if (this.ollamaImageWarmAbort === abort) this.ollamaImageWarmAbort = null;
+      }
+    } catch (err: any) {
+      console.log('[LLMHelper] Image encoder warm-up ended early (non-fatal):', err?.name || 'error');
+    }
+  }
+
   /** `ignoreKnowledgeMode`: as in chat(), for a task that is not a question to the user. */
   public async chatWithGemini(message: string, imagePaths?: string[], context?: string, skipSystemPrompt: boolean = false, alternateGroqMessage?: string, routeOptions?: StreamRouteOptions, skipModeInjection?: boolean, ignoreKnowledgeMode: boolean = false): Promise<string> {
     try {
       console.log(`[LLMHelper] chatWithGemini called`, { messageLength: message.length, imageCount: imagePaths?.length ?? 0, hasContext: Boolean(context) })
+      const refusal = await this.onDeviceAnswerRefusal?.();
+      if (refusal) throw new OnDeviceRefusedError(refusal);
 
       // ============================================================
       let systemPromptOverride: string | undefined;
@@ -6338,6 +6521,10 @@ let isMultimodal = !!(imagePaths?.length);
 
     } catch (error: any) {
       console.error("[LLMHelper] Critical Error in chatWithGemini:", error);
+
+      // About this computer (Ollama is down, the on-device switch): thrown, not
+      // returned, or the sentence would be kept as the drafted email or note.
+      if (error?.name === 'OnDeviceRefusedError' || error?.name === 'LocalAnswerError') throw error;
 
       // A privacy refusal is NOT a transient failure. Before this, a scope- or
       // vision-blocked turn fell through to the generic branch below and told
@@ -7556,6 +7743,8 @@ let isMultimodal = !!(imagePaths?.length);
     const aborted = () => signal?.aborted === true;
     const abortError = () => Object.assign(new Error('structured generation aborted: superseded or cancelled'), { name: 'AbortError' });
     if (aborted()) throw abortError();
+    const refusal = await this.onDeviceAnswerRefusal?.();
+    if (refusal) throw new OnDeviceRefusedError(refusal);
     if (opts?.dataScopes?.length) {
       const deniedStructured = getDeniedDataScopes(opts.dataScopes, this.getProviderScopePolicy());
       if (deniedStructured.length > 0) {
@@ -10649,6 +10838,8 @@ let isMultimodal = !!(imagePaths?.length);
   // the stream ends; the cap and post-commit-failure branches below set it.
   public async * streamChatWithGemini(message: string, imagePaths?: string[], context?: string, skipSystemPrompt: boolean = false, abortSignal?: AbortSignal, outcome?: { incomplete?: boolean; reason?: 'output_cap' | 'provider_died_post_commit' }): AsyncGenerator<string, void, unknown> {
     console.log(`[LLMHelper] streamChatWithGemini called`, { messageLength: message.length, imageCount: imagePaths?.length ?? 0, hasContext: Boolean(context) });
+    const refusal = await this.onDeviceAnswerRefusal?.();
+    if (refusal) throw new OnDeviceRefusedError(refusal);
 
     let isMultimodal = !!(imagePaths?.length);
     const contextScopes = context ? ['transcript' as ProviderDataScope, ...this.inferContextScopes(context)] : [];
@@ -11314,6 +11505,8 @@ let isMultimodal = !!(imagePaths?.length);
       const customIsLocal = customProviderIsLocal(this.customProvider);
       if (!localOnly || customIsLocal) {
         local.push({ id: 'custom', name: `Custom (${this.customProvider.name})`, isLocal: customIsLocal, priority: 100,
+          // Encoding a screenshot here takes this computer's time, not a server's.
+          ...(customIsLocal ? { ttftTimeoutMs: LOCAL_VISION_FIRST_TOKEN_MS, retryOnTimeout: false } : {}),
           open: (sig) => this.streamWithCustom(message, context, imagePaths, systemPrompt, sig) });
       }
     }
@@ -11336,6 +11529,7 @@ let isMultimodal = !!(imagePaths?.length);
     }
     if (ollamaVisionModel) {
       local.push({ id: 'ollama', name: `Ollama (${ollamaVisionModel})`, isLocal: true, priority: 101,
+        ...(isOllamaCloudModel(ollamaVisionModel) ? {} : { ttftTimeoutMs: LOCAL_VISION_FIRST_TOKEN_MS, retryOnTimeout: false }),
         open: (sig) => this.streamWithOllama(message, context, systemPrompt, imagePaths, sig, ollamaVisionModel) });
     }
 
@@ -11453,6 +11647,19 @@ let isMultimodal = !!(imagePaths?.length);
       // a slow test, a private mode — falls through to the messages below, and
       // the screenshot is not sent.
       if (!retested && await this.testSelectedVisionNow()) return this.buildVisionChain(req, true);
+      // Ollama is the choice: say which of its two problems it is. ("Reads
+      // images: Off" in Settings has its own message below.)
+      if (ollamaUsable && !(sel && this.visionVerdict(sel).source === 'override' && this.visionVerdict(sel).reads === 'no')) {
+        if (!(await this.isOllamaReachable())) throw new LocalAnswerError(ollamaNotRunning(this.ollamaUrl));
+        // It may have been started since the chain last looked (OLLAMA_VISION_NEGATIVE_TTL_MS).
+        if (!retested && await this.refreshOllamaVisionModel()) return this.buildVisionChain(req, true);
+        // "Reads text only" would be untrue of a model that is not there. Ollama adds ":latest" to a bare name.
+        const installed = await this.getOllamaModels();
+        if (this.ollamaModel && !installed.includes(this.ollamaModel) && !installed.includes(`${this.ollamaModel}:latest`)) {
+          throw new LocalAnswerError(ollamaModelMissing(this.ollamaModel));
+        }
+        throw new LocalAnswerError(ollamaNoVisionModel(this.ollamaModel));
+      }
       // Local-only mode seats local providers only, so the cloud advice below
       // (add an OpenAI/Claude/Gemini/Groq key) would send the user to providers
       // this mode refuses to use (2026-10-01).
@@ -11659,8 +11866,18 @@ let isMultimodal = !!(imagePaths?.length);
     // A stuck answer ends on its repetition, long before the length cap (2026-10-04).
     const { RepetitionGuard } = await import('./llm/repetitionGuard');
     const repetition = new RepetitionGuard();
+    // "Keep everything on this computer": a hosted selection is refused before
+    // the turn is even composed, and no other model answers in its place.
+    const refusal = await this.onDeviceAnswerRefusal?.();
+    if (refusal) {
+      const refused = new OnDeviceRefusedError(refusal);
+      this.noteAnswerError(abortSignal, refused);
+      throw refused;
+    }
     for await (const chunk of this._streamChatInner(...args)) {
       if (abortSignal?.aborted) return;
+      // A refusal about this computer is a failure to report, not an answer to keep.
+      if (emittedChars === 0 && isLocalAnswerNotice(chunk)) throw new LocalAnswerError(chunk.trim());
       // Strip the internal truncation marker before anything downstream sees
       // it. This is the ONLY place it is consumed; see TRUNCATION_SENTINEL.
       if (chunk === LLMHelper.TRUNCATION_SENTINEL) {
@@ -13246,6 +13463,11 @@ let isMultimodal = !!(imagePaths?.length);
         console.error('[LLMHelper] Vision fallback chain exhausted:', visionErr?.message || visionErr);
         if (!visionYielded && !abortSignal?.aborted) {
           this.noteAnswerError(abortSignal, visionErr);
+          // A model on this computer failed: its own sentence, not advice about keys.
+          const tooSlow = this.useOllama && /ttft-timeout/.test(String(visionErr?.firstProviderError?.message ?? visionErr?.message ?? ''));
+          const notice = localNoticeFrom(visionErr)
+            ?? (tooSlow ? ollamaVisionTooSlow(this.ollamaVisionModel ?? this.ollamaModel) : null);
+          if (notice) throw new LocalAnswerError(notice, visionErr);
           // Two different situations. "No vision-capable provider configured" =
           // nothing could even be TRIED, and the chain's message says exactly
           // why (it names the gateway and the selected model). Showing the
@@ -15434,6 +15656,7 @@ let isMultimodal = !!(imagePaths?.length);
     this.cancelOllamaRecordFor(abortSignal);
     const ollamaModel = modelOverride || this.ollamaModel;
     let userContent = context ? `CONTEXT:\n${context}\n\nUSER:\n${message}` : message;
+    if (this.ollamaIsHosted(ollamaModel)) this.assertOutboundScopes('ollama', `${systemPrompt}\n${userContent}`, imagePaths);
     // Per-request hard guard: trim userContent (never systemPrompt) until total
     // fits the window requested below as num_ctx (ollamaRequestContext).
     const ollamaNumCtx = ollamaRequestContext(ollamaModel);
@@ -15480,7 +15703,9 @@ let isMultimodal = !!(imagePaths?.length);
 
     const decoder = new TextDecoder();
     let buffer = '';
+    let emitted = false;
     try {
+      if (onDeviceOnly() && await this.ollamaModelIsHosted(ollamaModel)) throw new OnDeviceRefusedError(onDeviceAnswerMessage(ollamaModel));
       const streamBody: any = {
         model: ollamaModel,
         messages,
@@ -15530,6 +15755,8 @@ let isMultimodal = !!(imagePaths?.length);
         payload: streamBody,
         serializedPayload: serializedBody,
       });
+      // Again: a warm-up may have started while this request was being prepared.
+      this.cancelOllamaRecordFor(abortSignal);
       const response = await fetch(`${this.ollamaUrl}/api/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -15555,31 +15782,39 @@ let isMultimodal = !!(imagePaths?.length);
           const line = buffer.slice(0, nl).trim();
           buffer = buffer.slice(nl + 1);
           if (!line) continue;
-          try {
-            const json = JSON.parse(line);
-            const piece = json?.message?.content;
-            if (piece) yield piece;
-            if (json?.done) return;
-          } catch {
-            // ignore partial json
-          }
+          let json: any;
+          try { json = JSON.parse(line); } catch { continue; /* partial json */ }
+          // A model that ran out of memory says so here, on a 200 response.
+          if (typeof json?.error === 'string') throw new Error(json.error);
+          const piece = json?.message?.content;
+          if (piece) { emitted = true; yield piece; }
+          if (json?.done) return;
         }
       }
       const tail = (buffer + decoder.decode()).trim();
       if (tail) {
-        try {
-          const json = JSON.parse(tail);
-          const piece = json?.message?.content;
-          if (piece) yield piece;
-        } catch {
-          // ignore
-        }
+        let json: any = null;
+        try { json = JSON.parse(tail); } catch { /* not a whole line */ }
+        if (typeof json?.error === 'string') throw new Error(json.error);
+        const piece = json?.message?.content;
+        if (piece) { emitted = true; yield piece; }
       }
     } catch (e: any) {
-      if (strictErrors) throw e;
+      // Cancelled by the caller (a newer question, a deadline): not Ollama's failure.
+      if (abortSignal?.aborted) {
+        if (strictErrors) throw e;
+        return;
+      }
       console.error('[LLMHelper] Ollama streaming failed:', e?.message || e);
+      const failure = e?.name === 'OnDeviceRefusedError' ? e
+        : new LocalAnswerError(ollamaFailureMessage(e, { model: ollamaModel, url: this.ollamaUrl }), e);
+      if (strictErrors) throw failure;
       this.noteAnswerError(abortSignal, e);
-      yield `Error: Failed to stream from Ollama (${e?.message || 'unknown'}).`;
+      // Part of the answer is on screen: end it as cut off, not with a second message inside it.
+      if (emitted) { yield LLMHelper.TRUNCATION_SENTINEL; return; }
+      // Thrown, like every other provider's failure: the answer paths show the
+      // sentence and store nothing.
+      throw failure;
     }
   }
 
@@ -16077,6 +16312,8 @@ let isMultimodal = !!(imagePaths?.length);
   private releaseOllamaPin(modelToUnload: string): void {
     const wasPinned = this.ollamaKeepAlive === -1;
     this.ollamaKeepAlive = "30m";
+    this.ollamaImageWarmed = null;
+    this.ollamaImageWarmAbort?.abort();
     if (!wasPinned || !modelToUnload) return;
     // Fire-and-forget: don't make the synchronous switch path await a network call.
     void fetch(`${this.ollamaUrl}/api/chat`, {
@@ -16350,6 +16587,8 @@ let isMultimodal = !!(imagePaths?.length);
 
       const data = await response.json();
       if (data && data.models) {
+        // Ollama names the remote host of a cloud model even when the user gave it another name (answersOnThisComputer).
+        for (const m of data.models) if (m?.remote_host || m?.remote_model) (this.ollamaHostedElsewhere ??= new Map()).set(m.name, true);
         return data.models.map((m: any) => m.name);
       }
 
@@ -16485,7 +16724,8 @@ let isMultimodal = !!(imagePaths?.length);
     const run = (async (): Promise<string | null> => {
       if (!this.useOllama) { this.ollamaVisionModel = null; return null; }
       try {
-        const models = await this.getOllamaModels();
+        // Ollama lists its hosted models too; the on-device switch rules them out.
+        const models = (await this.getOllamaModels()).filter((m) => !(onDeviceOnly() && isOllamaCloudModel(m)));
         if (models.length === 0) { this.ollamaVisionModel = null; return null; }
 
         // Prefer the active model if it's vision-capable.
@@ -16701,7 +16941,9 @@ let isMultimodal = !!(imagePaths?.length);
 
     // A blocking, non-streaming selection has no commit point: it gets no
     // ladder and no retry, exactly as before this feature existed.
-    if (DIRECT_ASSIST_LADDER_INELIGIBLE_PROVIDERS.includes(selected.provider)) {
+    // Nor does one while "Keep everything on this computer" is on: the selected
+    // model or a refusal that says what to choose, never another in its place.
+    if (DIRECT_ASSIST_LADDER_INELIGIBLE_PROVIDERS.includes(selected.provider) || onDeviceOnly()) {
       return Object.freeze([selectedRung]);
     }
     // Provider fallback is unconditional: there is no setting and no toggle.
@@ -17259,6 +17501,15 @@ let isMultimodal = !!(imagePaths?.length);
     // the rung that actually answered, supplied by the caller).
     const provider = rung?.provider ?? request.selection.provider;
     const model = rung?.model ?? request.selection.model;
+    if (onDeviceOnly()) {
+      const stays = provider === 'ollama' ? !(await this.ollamaModelIsHosted(model))
+        : provider === 'custom' ? customProviderIsLocal(custom)
+          : provider === 'curl' && customProviderIsLocal(curl);
+      if (!stays) {
+        const name = provider === 'custom' ? custom?.name : provider === 'curl' ? curl?.name : model;
+        throw new DirectAssistError('PROVIDER_ERROR', onDeviceAnswerMessage(name || model));
+      }
+    }
     const imagePaths = [...request.imagePaths];
     for (const imagePath of imagePaths) {
       try {
@@ -17318,7 +17569,7 @@ let isMultimodal = !!(imagePaths?.length);
     // Direct Assist bypasses the legacy context assembler, so enforce the
     // existing provider-data-scope policy here before the sole dispatch. The
     // request builder emits the same recognized scope tags as legacy/V3.
-    const directProviderIsLocal = provider === 'ollama'
+    const directProviderIsLocal = (provider === 'ollama' && !this.ollamaIsHosted(model))
       || (provider === 'custom' && customProviderIsLocal(custom))
       || (provider === 'curl' && customProviderIsLocal(curl));
     if (this.isLocalOnlyMode && !directProviderIsLocal) {
@@ -18079,6 +18330,8 @@ let isMultimodal = !!(imagePaths?.length);
       console.log('[LLMHelper] Empty context — skipping summary generation.');
       return '';
     }
+    const refusal = await this.onDeviceAnswerRefusal?.();
+    if (refusal) throw new OnDeviceRefusedError(refusal);
     const summaryDeniedScopes = getDeniedDataScopes(['post_call_summary'], this.getProviderScopePolicy());
     if (summaryDeniedScopes.includes('post_call_summary')) {
       const ollamaAvailable = this.useOllama && await this.ensureOllamaModelSelected();

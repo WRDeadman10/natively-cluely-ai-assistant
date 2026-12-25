@@ -122,7 +122,7 @@ export function buildDiagnosticReport(input: BuildInput): { payload: DiagnosticP
 
 export type SendOutcome =
   | { ok: true; ref: string }
-  | { ok: false; error: 'network' | 'unavailable' | 'rate_limited' | 'rejected' };
+  | { ok: false; error: 'network' | 'unavailable' | 'rate_limited' | 'rejected' | 'on_device' };
 
 /** Never throws. Each failure has one plain outcome the UI can word. */
 export async function sendDiagnosticReport(opts: {

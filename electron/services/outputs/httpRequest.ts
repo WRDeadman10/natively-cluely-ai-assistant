@@ -5,6 +5,8 @@
 
 import type { ConnectionErrorKind } from '../../../src/types/meetingOutputs';
 import { isCoreOnlyBuild, UNOFFICIAL_BUILD_MESSAGE } from '../coreBuild';
+import { requestStaysPrivate } from '../onDevice/network';
+import { onDeviceOnly, ON_DEVICE_SEND_MESSAGE } from '../onDevice/policy';
 
 export type FetchLike = (url: string, init?: any) => Promise<{
     ok: boolean;
@@ -92,6 +94,7 @@ export async function httpRequest(url: string, opts: RequestOptions = {}): Promi
     let parsed: URL;
     try { parsed = new URL(url); } catch { throw new ConnectionError('invalid_input', 'bad url'); }
     if (parsed.protocol !== 'https:') throw new ConnectionError('invalid_input', 'not https');
+    if (onDeviceOnly() && !requestStaysPrivate(url, opts.method || (opts.json !== undefined ? 'POST' : 'GET'))) throw new ConnectionError('on_device');
 
     const body = opts.json === undefined ? undefined : JSON.stringify(opts.json);
     if (body !== undefined && Buffer.byteLength(body) > MAX_REQUEST_BYTES) throw new ConnectionError('too_large', 'request over the size cap');
@@ -145,6 +148,7 @@ export function describeConnectionError(kind: ConnectionErrorKind | undefined, s
         case 'pro_required': return isCoreOnlyBuild()
             ? UNOFFICIAL_BUILD_MESSAGE
             : `${service} is a connector, and connectors are part of Natively Pro. Upgrade in Settings, Plans & Billing.`;
+        case 'on_device': return ON_DEVICE_SEND_MESSAGE;
         default: return `Something went wrong talking to ${service}. Try again.`;
     }
 }

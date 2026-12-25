@@ -53,6 +53,8 @@ export interface WhatToAnswerRequestSnapshot {
    *  in WhatToAnswerLLM carries the SAME contract and the same design-on-the-
    *  table block the V3 persona/composer were given. Absent on ordinary turns. */
   readonly diagramTurn?: import('./diagramPromptSignals').DiagramTurn;
+  /** Documents the user attached to this question (utils/overlayDocumentAttach), for the non-V3 prompt assembly. */
+  readonly documentIds?: readonly string[];
   /** The active mode INFO captured at t0 (the planner's routing prior). Null when
    *  no mode is active or ModesManager was unavailable — same semantics as a live
    *  getActiveModeInfo() returning null (mode-blind). */

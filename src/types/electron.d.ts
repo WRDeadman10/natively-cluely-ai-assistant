@@ -1,4 +1,6 @@
 import type { AssistCatchUp, AssistDailyBrief, AssistEvent, AssistLiveRecap, AssistMeetingBrief, AssistSender, LiveHelperAction } from './assist'
+import type { AnswerStyleChoice, InterviewBriefEntry, InterviewBriefList, InterviewBriefResult } from './interviewBrief'
+import type { SessionTermsState } from './sessionTerms'
 // Phase 3 — DynamicActionPayload mirrors electron/services/dynamic-actions/DynamicAction.ts.
 // Kept as a structural interface (not a class import) to preserve the strict main↔renderer
 // type boundary — the renderer never imports from electron/* directly.
@@ -10,6 +12,17 @@ export interface RendererNotice {
   payload: import('../lib/notices/noticeSchema.mjs').NoticePayload
   /** image id → data:image/(png|jpeg|webp);base64,... */
   images: Record<string, string>
+}
+
+/** Mirrors TopicView (electron/services/answerBank/bankFile.ts). */
+export interface AnswerBankTopic {
+  id: string;
+  group: string;
+  topic: string;
+  ask: string[];
+  points: string[];
+  /** The file holds more in this topic than the app reads; it is edited there. */
+  cut: boolean;
 }
 
 /** Mirrors DeciderInstallState (electron/premium/autoAnswer.ts, AutoAnswerModelInstall). */
@@ -81,6 +94,8 @@ export interface DirectAssistRequest {
   }>
   transcript?: string
   imagePaths?: string[]
+  /** Ids from attachDocument; main holds the text. */
+  documentIds?: string[]
   requestedLanguage?: string
   requestedFormat?: string
   maxContextChars?: number
@@ -433,7 +448,7 @@ export interface ElectronAPI {
   onNativelyPackFallbackChanged?: (cb: (state: { held: boolean; inUse: boolean; until: string | null; reason: string }) => void) => () => void
   getNativelyPlans: () => Promise<import('./nativelyUsage').NativelyPlansResponse>
   resendNativelyKey: (email: string) => Promise<{ ok: boolean; message?: string; error?: string }>
-  getStoredCredentials: () => Promise<{ hasNativelyKey?: boolean; hasOwnAiKey?: boolean; hasGeminiKey: boolean; hasGroqKey: boolean; hasOpenaiKey: boolean; hasClaudeKey: boolean; hasDeepseekKey: boolean; hasNvidiaNimKey?: boolean; hasOpenrouterKey?: boolean; hasFluxionKey?: boolean; fluxionProtocol?: 'openai' | 'anthropic'; hasAgentRouterKey?: boolean; hasLitellmBaseURL?: boolean; litellmBaseURL?: string | null; litellmMaxTokens?: number | null; hasNinerouterBaseURL?: boolean; hasNinerouterKey?: boolean; ninerouterBaseURL?: string | null; ninerouterMaxTokens?: number | null; ninerouterThinking?: string | null; ninerouterModelMeta?: Record<string, { reasoning?: boolean; thinkingCanDisable?: boolean; thinkingFormat?: string }>; hasOpencodeKey?: boolean; opencodePreferredModel?: string; googleServiceAccountPath: string | null; sttProvider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech'; hasSttGroqKey: boolean; hasSttOpenaiKey: boolean; hasDeepgramKey: boolean; hasElevenLabsKey: boolean; hasAzureKey: boolean; azureRegion: string; hasIbmWatsonKey: boolean; ibmWatsonRegion: string; groqSttModel?: string; nvidiaNimSttModel?: string; sttModels?: { deepgram?: string; openai?: string }; hasSonioxKey?: boolean; hasQwenAsrKey?: boolean; hasTavilyKey?: boolean; geminiPreferredModel?: string; groqPreferredModel?: string; openaiPreferredModel?: string; claudePreferredModel?: string; deepseekPreferredModel?: string; nvidia_nimPreferredModel?: string; openrouterPreferredModel?: string; fluxionPreferredModel?: string; agentrouterPreferredModel?: string; litellmPreferredModel?: string; ninerouterPreferredModel?: string; disabledProviders?: string[]; cloudEnabledModels?: Record<string, string[]>; sttGroqKey?: string; sttOpenaiKey?: string; sttDeepgramKey?: string; sttElevenLabsKey?: string; sttAzureKey?: string; sttIbmKey?: string; sttSonioxKey?: string; sttQwenAsrKey?: string; openAiSttBaseUrl?: string }>
+  getStoredCredentials: () => Promise<{ hasNativelyKey?: boolean; hasOwnAiKey?: boolean; hasGeminiKey: boolean; hasGroqKey: boolean; hasOpenaiKey: boolean; hasClaudeKey: boolean; hasDeepseekKey: boolean; hasNvidiaNimKey?: boolean; hasOpenrouterKey?: boolean; hasFluxionKey?: boolean; fluxionProtocol?: 'openai' | 'anthropic'; hasAgentRouterKey?: boolean; hasLitellmBaseURL?: boolean; litellmBaseURL?: string | null; litellmMaxTokens?: number | null; hasNinerouterBaseURL?: boolean; hasNinerouterKey?: boolean; ninerouterBaseURL?: string | null; ninerouterMaxTokens?: number | null; ninerouterThinking?: string | null; ninerouterModelMeta?: Record<string, { reasoning?: boolean; thinkingCanDisable?: boolean; thinkingFormat?: string }>; hasOpencodeKey?: boolean; opencodePreferredModel?: string; googleServiceAccountPath: string | null; sttProvider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'local-server' | 'apple-speech'; hasSttGroqKey: boolean; hasSttOpenaiKey: boolean; hasDeepgramKey: boolean; hasElevenLabsKey: boolean; hasAzureKey: boolean; azureRegion: string; hasIbmWatsonKey: boolean; ibmWatsonRegion: string; groqSttModel?: string; nvidiaNimSttModel?: string; sttModels?: { deepgram?: string; openai?: string }; hasSonioxKey?: boolean; hasQwenAsrKey?: boolean; hasTavilyKey?: boolean; geminiPreferredModel?: string; groqPreferredModel?: string; openaiPreferredModel?: string; claudePreferredModel?: string; deepseekPreferredModel?: string; nvidia_nimPreferredModel?: string; openrouterPreferredModel?: string; fluxionPreferredModel?: string; agentrouterPreferredModel?: string; litellmPreferredModel?: string; ninerouterPreferredModel?: string; disabledProviders?: string[]; cloudEnabledModels?: Record<string, string[]>; sttGroqKey?: string; sttOpenaiKey?: string; sttDeepgramKey?: string; sttElevenLabsKey?: string; sttAzureKey?: string; sttIbmKey?: string; sttSonioxKey?: string; sttQwenAsrKey?: string; openAiSttBaseUrl?: string }>
   // R-10 resolution flow: ambiguous credential stores (names + last-4 only; null when nothing to resolve).
   getAmbiguousCredentialStores: () => Promise<{
     keyring: { keys: { name: string; last4: string }[]; mtimeIso: string | null };
@@ -482,7 +497,7 @@ export interface ElectronAPI {
   onTrialAutoStart: (cb: (data: { state: 'pending' | 'settled' } | { state: 'failed'; reason: 'unreachable' | 'rate_limited' }) => void) => () => void
 
   // STT Provider Management
-  setSttProvider: (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech') => Promise<{ success: boolean; error?: string }>
+  setSttProvider: (provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'local-server' | 'apple-speech') => Promise<{ success: boolean; error?: string }>
   getSttProvider: () => Promise<string>
   getAppleSpeechLocales: () => Promise<{ available: boolean; supported: string[]; installed: string[]; reserved: string[]; maxReserved: number }>
   installAppleSpeechLocale: (locale: string) => Promise<{ ok: boolean; error?: string }>
@@ -553,7 +568,7 @@ export interface ElectronAPI {
 
   // Intelligence Mode IPC
   generateAssist: () => Promise<{ insight: string | null }>
-  generateWhatToSay: (question?: string, imagePaths?: string[], options?: { promptInstruction?: string; domContext?: string; domContextEnvelope?: ContextEnvelope }) => Promise<{
+  generateWhatToSay: (question?: string, imagePaths?: string[], options?: { promptInstruction?: string; domContext?: string; domContextEnvelope?: ContextEnvelope; documentIds?: string[] }) => Promise<{
     answer: string | null;
     question?: string;
     error?: string;
@@ -987,7 +1002,7 @@ export interface ElectronAPI {
   onSessionReset: (callback: (payload?: { resumedChat?: Array<{ type: string; timestamp: number; question: string; answer: string; source?: string; synthetic?: boolean; hasImages?: boolean }> }) => void) => () => void;
 
   // Streaming listeners
-  streamGeminiChat: (message: string, imagePaths?: string[], context?: string, options?: { skipSystemPrompt?: boolean, ignoreKnowledgeMode?: boolean, liveQuestion?: boolean, parallel?: boolean, clientRequestId?: string }) => Promise<void>
+  streamGeminiChat: (message: string, imagePaths?: string[], context?: string, options?: { skipSystemPrompt?: boolean, ignoreKnowledgeMode?: boolean, liveQuestion?: boolean, parallel?: boolean, clientRequestId?: string, documentIds?: string[] }) => Promise<void>
   onGeminiStreamToken: (callback: (token: string, meta?: { streamId?: number }) => void) => () => void
   onGeminiStreamDone: (callback: (data?: { finalText?: string; streamId?: number; incomplete?: boolean; incompleteReason?: string }) => void) => () => void
   onGeminiStreamStarted: (callback: (data: { streamId: number; clientRequestId?: string; stoppedStreamIds?: number[] }) => void) => () => void
@@ -1362,7 +1377,7 @@ export interface ElectronAPI {
   /** Async startup check — calls Dodo validate endpoint to detect server-side revocations. */
   licenseCheckPremiumAsync: () => Promise<boolean>
   getDiagnosticReportPreview: () => Promise<{ preview: string }>
-  sendDiagnosticReport: () => Promise<{ ok: true; ref: string } | { ok: false; error: 'network' | 'unavailable' | 'rate_limited' | 'rejected' }>
+  sendDiagnosticReport: () => Promise<{ ok: true; ref: string } | { ok: false; error: 'network' | 'unavailable' | 'rate_limited' | 'rejected' | 'on_device' }>
   getLastConnectionNotice: () => Promise<{ verdict: string; message: string; healed: boolean; at: number } | null>
   onConnectDiagnosis: (callback: (data: { verdict: string; message: string; healed: boolean }) => void) => () => void
   onLicenseStatusChanged: (callback: (data: { isPremium: boolean, plan?: string }) => void) => () => void
@@ -1387,6 +1402,55 @@ export interface ElectronAPI {
   // Windows shortcut guard — the always-on WH_KEYBOARD_LL hook that swallows
   // and self-dispatches Natively's own chords. Default on; an explicit false is
   // the opt-out for EDR/AV-sensitive setups. No-op off Windows.
+  getHandsFreeAnswers: () => Promise<{ available: boolean; enabled: boolean }>;
+  setHandsFreeAnswers: (enabled: boolean) => Promise<{ success: boolean; error?: string }>;
+  answerBankStatus: () => Promise<{ count: number; enabled: boolean; ready: boolean }>;
+  answerBankSetEnabled: (enabled: boolean) => Promise<{ success: boolean; error?: string }>;
+  answerBankShowFile: () => Promise<{ success: boolean }>;
+  // [local feature] interview brief
+  interviewBriefList: () => Promise<InterviewBriefList>;
+  interviewBriefSave: (brief: Partial<InterviewBriefEntry>) => Promise<InterviewBriefResult>;
+  interviewBriefRemove: (id: string) => Promise<InterviewBriefResult>;
+  interviewBriefSetActive: (id: string | null) => Promise<InterviewBriefResult>;
+  interviewBriefImportText: () => Promise<{ success: boolean; canceled?: boolean; text?: string; cut?: boolean; error?: string }>;
+  // [local feature] answer style
+  answerStyleGet: () => Promise<{ success: boolean; style?: AnswerStyleChoice; formatSkill?: string | null; error?: string }>;
+  answerStyleSet: (patch: Partial<AnswerStyleChoice>) => Promise<{ success: boolean; style?: AnswerStyleChoice; error?: string }>;
+  // [local feature] answer bank editor
+  answerBankList: () => Promise<{ success: boolean; error?: string; revision?: string; topics?: AnswerBankTopic[]; skipped?: number }>;
+  answerBankSave: (revision: string, id: string | null, topic: Omit<AnswerBankTopic, 'id' | 'cut'>) => Promise<{ success: boolean; error?: string; id?: string; revision?: string; topics?: AnswerBankTopic[]; skipped?: number }>;
+  answerBankDelete: (revision: string, id: string) => Promise<{ success: boolean; error?: string; revision?: string; topics?: AnswerBankTopic[]; skipped?: number }>;
+  answerBankTry: (question: string) => Promise<{ success: boolean; error?: string; matches?: Array<{ id: string; score: number; used: boolean }>; needed?: number; byMeaning?: boolean; preparing?: boolean; withheld?: boolean }>;
+  answerBankImport: () => Promise<{ success: boolean; error?: string; canceled?: boolean; drafts?: Array<{ section: string; topic: string; ask: string[]; points: string[] }>; skipped?: number; over?: number }>;
+  answerBankShorten: (ask: string[], points: string[]) => Promise<{ success: boolean; error?: string; points?: string[]; addedNumbers?: string[] }>;
+  // [local feature] practice
+  practice?: import('../../electron/services/practice/practiceApi').PracticeApi;
+  // [local feature] on-device mode
+  onDeviceStatus: () => Promise<import('./onDevice').OnDeviceStatusResult>;
+  /** Only whether the switch is on: asks no model server. */
+  onDeviceEnabled: () => Promise<boolean>;
+  onDeviceSetEnabled: (enabled: boolean) => Promise<import('./onDevice').OnDeviceResult>;
+  onDeviceFix: (id: import('./onDevice').OnDeviceFix['id'], name: string) => Promise<import('./onDevice').OnDeviceResult>;
+  onOnDeviceChanged: (callback: (state: { enabled: boolean }) => void) => () => void;
+  /** A link that carries text (a compose window) was not opened. */
+  onOnDeviceRefused: (callback: () => void) => () => void;
+  // [local feature] session terms
+  sessionTermsGet?: () => Promise<SessionTermsState>;
+  sessionTermsAccept?: (key: string, terms: string[]) => Promise<SessionTermsState>;
+  sessionTermsDismiss?: (key: string, terms: string[]) => Promise<SessionTermsState>;
+  sessionTermsRestore?: (key: string) => Promise<SessionTermsState>;
+  // [local feature] document attach
+  /** Reads a dropped file in main and keeps its text there for the next question. `staysHere`: the selected cloud model may not get it. */
+  attachDocument: (file: File) => Promise<{ success: true; document: { id: string; name: string; chars: number; pagesWithoutText?: number; cut?: true }; staysHere: boolean } | { success: false; error: string }>;
+  /** The request these went with is over: `kept` are those its answer did not use up. */
+  settleDocuments: (ids: string[]) => Promise<{ success: boolean; kept: string[]; withheld: boolean }>;
+  releaseDocuments: (ids: string[]) => Promise<{ success: boolean }>;
+  // [local feature] speech server
+  speechServerGet: () => Promise<{ success: boolean; url?: string; model?: string; error?: string }>;
+  speechServerSave: (config: { url: string; model: string }) => Promise<{ success: boolean; url?: string; model?: string; error?: string }>;
+  speechServerTest: (config: { url: string; model: string }) => Promise<{ success: boolean; ms?: number; error?: string }>;
+  // [local feature] transcript export
+  exportMeetingTranscript?: (meetingId: string, opts: import('./meetingOutputs').TranscriptExportOptions) => Promise<import('./meetingOutputs').OutputResult & { canceled?: boolean; fileName?: string }>;
   getStealthShortcutGuard: () => Promise<boolean>;
   setStealthShortcutGuard: (enabled: boolean) => Promise<{ success: boolean }>;
 

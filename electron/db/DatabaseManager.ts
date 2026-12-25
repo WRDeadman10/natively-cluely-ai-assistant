@@ -28,6 +28,8 @@ export interface Meeting {
         actionItemsTitle?: string;
         keyPointsTitle?: string;
         sections?: Array<{ title: string; bullets: string[] }>;
+        /** A practice interview (services/practice), not a meeting: its feedback is in overview and sections. */
+        practice?: boolean;
         schemaVersion?: number;
         tldr?: string[];
         whatChanged?: string[];

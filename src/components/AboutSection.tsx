@@ -5,7 +5,7 @@ import {
     Github, Twitter, Linkedin, Instagram, Send, Star, Bug, Mail, Heart,
     LayoutGrid, Search, FileText, PlayCircle,
     HardDrive, Sliders, Lock, ArrowRight, Check, HandCoins,
-    MessagesSquare, AppWindow, ALargeSmall, KeyRound,
+    MessagesSquare, AppWindow, ALargeSmall, KeyRound, Info,
 } from 'lucide-react';
 import { ProfileIntelligenceIcon } from './ProfileIntelligenceIcon';
 import { AutoAnswerIcon } from './AutoAnswerIcon';
@@ -517,6 +517,12 @@ export const AboutSection: React.FC<AboutSectionProps> = ({ onNavigate, onOpenMo
                     subtitle={t('Designed to be invisible, intelligent, and trusted.')}
                 />
                 <div className={ROW_GROUP}>
+                    {/* Required by the license (section 6) in every fork: do not remove. */}
+                    <SettingsRow
+                        icon={<Info size={20} />}
+                        title={t('Unofficial fork')}
+                        description="This project is based on Natively, originally developed by Natively AI Private Limited. Not made, endorsed or supported by them."
+                    />
                     <SettingsRow
                         /* The avatar FILLS the tile rather than sitting inside it:
                            rounded-[7px] is the tile's 8px radius less its 1px border,

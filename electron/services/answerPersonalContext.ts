@@ -11,6 +11,7 @@
 // a failing source drops just itself and the turn still composes.
 
 import type { AnswerType } from '../llm/AnswerPlanner';
+import type { BriefPrompt } from './interviewBrief/briefCore';
 
 export interface AnswerPersonalContext {
   /** About you (Cue Cards, Pro or trial). '' when unset or without access. */
@@ -26,7 +27,17 @@ export interface AnswerPersonalContext {
    * to the user from one put to a colleague by name. Not printed as a section of its own.
    */
   userName?: string;
+  /** The active interview brief (services/interviewBrief), shorter for a model on this computer. Profile data. */
+  interviewBrief?: BriefPrompt;
+  /** The user's answer format and tone (services/answerStyle). */
+  answerStyle?: string;
+  /** The one-true-story line, on a behavioural question only. */
+  starStory?: string;
 }
+
+const OWN_LAYOUT_TYPES: ReadonlySet<AnswerType> = new Set<AnswerType>([
+  'coding_question_answer', 'dsa_question_answer', 'system_design_answer', 'debugging_question_answer',
+]);
 
 export interface AnswerPersonalContextOptions {
   /** The planner's verdict for this turn, when the caller has one. */
@@ -70,12 +81,41 @@ export function renderPersonalContextBlock(ctx: AnswerPersonalContext, opts: Per
   }
   const notes = ctx.modeNotes?.trim() ?? '';
   const skills = opts.includeSkills === false ? '' : (ctx.standingSkills?.trim() ?? '');
+  const brief = briefMayLeave() ? ctx.interviewBrief : undefined;
   return [
     bio ? composer.aboutUserSection(bio) : '',
     notes ? composer.modeNotesSection(notes) : '',
-    composer.ownWordsNotice({ bio: Boolean(bio), notes: Boolean(notes), skill: Boolean(skills) }),
+    brief?.material ? composer.interviewBriefSection(brief.material) : '',
+    composer.ownWordsNotice({ bio: Boolean(bio), notes: Boolean(notes), brief: Boolean(brief?.facts), skill: Boolean(skills) }),
+    opts.includeSkills === false ? '' : wishesBeforeSkills(ctx),
     skills ? composer.standingSkillsSection(skills) : '',
   ].filter(Boolean).join('\n\n');
+}
+
+/** The brief is about the user: it leaves under the "Profile and history" scope, or stays on this computer. */
+function briefMayLeave(): boolean {
+  try {
+    const scopes = require('../context-intelligence/policies/provider-scope-policy') as typeof import('../context-intelligence/policies/provider-scope-policy');
+    return scopes.answeredOnThisDevice() || !scopes.isScopeDenied('profile_history', scopes.readProviderScopePolicy());
+  } catch {
+    return false;
+  }
+}
+
+/** The weaker wishes first: the style settings, then what this interview's brief asks for. The skills follow and win. */
+function wishesBeforeSkills(ctx: AnswerPersonalContext): string {
+  const composer = require('../context-intelligence/generation/prompt-composer') as typeof import('../context-intelligence/generation/prompt-composer');
+  const style = [ctx.answerStyle, ctx.starStory].filter(Boolean).join('\n');
+  const instructions = briefMayLeave() ? ctx.interviewBrief?.instructions : '';
+  return [
+    style ? composer.answerStyleSection(style) : '',
+    instructions ? composer.briefInstructionsSection(instructions) : '',
+  ].filter(Boolean).join('\n\n');
+}
+
+/** What Direct Assist carries in its skill slot besides a typed /name skill. '' when there is nothing. */
+export function instructionsForSkillSlot(ctx: AnswerPersonalContext): string {
+  return [wishesBeforeSkills(ctx), ctx.standingSkills].filter(Boolean).join('\n\n');
 }
 
 /** personalContextForAnswers + renderPersonalContextBlock, for the legacy paths. */
@@ -91,7 +131,10 @@ export function personalContextBlockForAnswers(
     // here, so a solution is not framed by the user's background. The skills
     // still ride: a style skill ("answer in Spanish") applies to code as well.
     const technical = (require('../llm/customContextClassifier') as typeof import('../llm/customContextClassifier')).isSelfFactsForbiddenType(opts.answerType);
-    return renderPersonalContextBlock(technical ? { ...ctx, userBio: '' } : ctx, blockOpts);
+    if (!technical) return renderPersonalContextBlock(ctx, blockOpts);
+    // The brief likewise: its instructions ride, its facts and the job description do not.
+    const interviewBrief = ctx.interviewBrief && { material: '', facts: '', instructions: ctx.interviewBrief.instructions };
+    return renderPersonalContextBlock({ ...ctx, userBio: '', interviewBrief }, blockOpts);
   } catch {
     return '';
   }
@@ -148,6 +191,26 @@ export function personalContextForAnswers(opts: AnswerPersonalContextOptions = {
     const block = SkillsManager.getInstance().getAlwaysOnPromptBlock(opts.explicitSkillId ?? undefined);
     if (block) out.standingSkills = block;
   } catch { /* skills unavailable */ }
+  try {
+    const { answeredOnThisDevice } = require('../context-intelligence/policies/provider-scope-policy') as typeof import('../context-intelligence/policies/provider-scope-policy');
+    const brief = (require('./interviewBrief') as typeof import('./interviewBrief')).getInterviewBrief().partsForPrompt({ local: answeredOnThisDevice() });
+    if (brief) out.interviewBrief = brief;
+  } catch { /* interview brief unavailable */ }
+  try {
+    const answerStyle = require('./answerStyle') as typeof import('./answerStyle');
+    const wanted = answerStyle.readAnswerStyle();
+    // Code, designs and diagrams keep the layout their own contract gives them.
+    if (!opts.answerType || !OWN_LAYOUT_TYPES.has(opts.answerType)) {
+      let skillSetsFormat = answerStyle.formatSkillName(out.standingSkills ?? '') !== null;
+      if (!skillSetsFormat && opts.explicitSkillId && wanted.answerFormat !== 'off') {
+        const { SkillsManager } = require('./SkillsManager') as typeof import('./SkillsManager');
+        skillSetsFormat = answerStyle.setsFormat(SkillsManager.getInstance().getSkill(opts.explicitSkillId)?.instructions ?? '');
+      }
+      const { style, star } = answerStyle.renderAnswerStyle(wanted, { answerType: opts.answerType, skillSetsFormat });
+      if (style) out.answerStyle = style;
+      if (star) out.starStory = star;
+    }
+  } catch { /* answer style unavailable */ }
   return out;
 }
 

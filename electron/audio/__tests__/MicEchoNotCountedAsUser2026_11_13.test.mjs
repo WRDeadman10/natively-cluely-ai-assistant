@@ -49,14 +49,18 @@ test('the user answering, paraphrasing or speaking later is the user', () => {
 
 test('main keeps an echo final out of the session and retrieval, and feeds the guard from the interviewer channel', () => {
     const main = fs.readFileSync(path.join(REPO, 'electron/main.ts'), 'utf8');
-    const seg = main.slice(main.indexOf('const onSegment = '), main.indexOf('this._sttFailover[gapSource]?.stop();'));
+    // The speech handler, then the body it shares with practice interviews (ingestSegment).
+    const handler = main.slice(main.indexOf('const onSegment = '), main.indexOf('this._sttFailover[gapSource]?.stop();'));
+    const at = main.indexOf('private ingestSegment(');
+    const seg = main.slice(at, main.indexOf('\n  }\n', at));
     const note = seg.indexOf("this._micEcho.noteInterviewer(segment.text, segment.isFinal, Date.now())");
     const check = seg.indexOf("this._micEcho.isEcho(segment.text, Date.now())");
-    const gap = seg.indexOf('this.sttGap.onTranscript(gapSource, segment.text, segment.isFinal);');
+    const gap = handler.indexOf('this.sttGap.onTranscript(gapSource, segment.text, segment.isFinal);');
+    const ingest = handler.indexOf('this.ingestSegment(speaker, segment, sttId);');
     const handle = seg.indexOf('this.intelligenceManager.handleTranscript({');
     const rag = seg.indexOf('this.ragManager.feedLiveTranscript(');
     assert.ok(note > 0 && check > 0, 'both channels wired');
-    assert.ok(gap < check, 'an echo still proves the mic connection works');
+    assert.ok(gap > 0 && gap < ingest, 'an echo still proves the mic connection works');
     assert.match(seg, /if \(!micEcho\) \{\s*this\.intelligenceManager\.handleTranscript\(\{/);
     assert.match(seg, /if \(segment\.isFinal && this\.ragManager && !micEcho\)/);
     assert.ok(handle > check && rag > check);

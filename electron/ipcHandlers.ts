@@ -69,6 +69,10 @@ import { resolveDiagramTurn, v3DiagramTurn, withDiagramContract, withDiagramTurn
 import { registerDiagramIpc, broadcastDiagramsEnabled } from './services/diagram/diagramIpc';
 import { registerAssistIpc } from './services/assist/assistIpc';
 import { registerOutputsIpc } from './services/outputs/outputsIpc';
+import { registerLocalFeaturesIpc } from './services/localFeatures';
+import { refusedOutsideLink } from './services/onDevice';
+import { onDeviceOnly, ON_DEVICE_SEND_MESSAGE } from './services/onDevice/policy';
+import { documentBlockForAnswer, heldDocumentIds, markDocumentsAnswered, PROMPT_CHARS } from './utils/overlayDocumentAttach';
 import { registerOrganiseIpc, reindexOrganisePeople, organiseFolderMeetingIds, organiseScopeMeetingIds } from './services/organise/organiseIpc';
 import { isBareCodeRequest, looksLikeCodingAnswer, buildPriorCodingContextBlock as buildPriorCodingBlockForV3 } from './llm/codingFollowup';
 import { planAnswer, formatAnswerPlanForPrompt, isCodingAnswerType, validateAnswerStructure, validateProfileOutput, validateProfileEvidence, buildProfileRepairInstruction, raceStreamWithDeadline, firstUsefulDeadlineMs, totalHardTimeoutMs, repairDeadlineMs, LIVE_LOCAL_FIRST_USEFUL_TIMEOUT_MS, CODING_REGEN_ABORT_CHARS, stripProfileTokensFromCoding, isBareFollowUp, isRefinementFollowUp, buildContextFreeClarification, sanitizeCandidateAnswer, acceptRepairedAnswer, CANDIDATE_VOICE_ANSWER_TYPES, detectAssistantVoiceMisfire, ASSISTANT_VOICE_ANSWER_TYPES, piTelemetry, classifyProviderError, detectExplicitCodingContract, isCodingContinuation, buildPriorCodingContextBlock, buildCodingContractPrompt, explicitContractProducesCode, CODING_VERIFICATION_INSTRUCTION, humanizeDirectiveFor, detectCorporateFiller, humanizeForAnswerType, applySpeakabilityBudget, compressTechnicalConcept, checkCodeCompleteness, varySpokenOpening, type ExplicitCodingContract, type AnswerType } from './llm';
@@ -214,6 +218,7 @@ import {
 } from './genieSnapshots';
 import {
   DirectAssistService,
+  directAssistPromptTooSmallFor,
   type DirectAssistRequestInput,
   type DirectAssistStreamEvent,
 } from './direct-assist';
@@ -279,6 +284,8 @@ interface DirectAssistRendererRequest {
   }>;
   transcript?: string;
   imagePaths?: string[];
+  /** Documents attached to this request, still held (utils/overlayDocumentAttach). */
+  documentIds?: string[];
   requestedLanguage?: string;
   requestedFormat?: string;
   maxContextChars?: number;
@@ -439,6 +446,8 @@ export function initializeIpcHandlers(appState: AppState): void {
   registerDiagramIpc(appState, safeHandle);
   // Meeting outputs: export, Slack, Notion, CRM notes, the local MCP server, follow-up style.
   registerOutputsIpc(appState, safeHandle);
+  // Interview brief, answer style, answer bank editor, practice, on-device mode.
+  registerLocalFeaturesIpc(appState, safeHandle);
 
   // Folders, tags, People and Companies (services/organise). One module.
   registerOrganiseIpc(appState, safeHandle);
@@ -455,7 +464,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       const google = (cm.getSourceStatuses?.() ?? []).some((s: any) => s?.id === 'google' && s?.state === 'connected');
       return { name: appState.getCurrentUserName?.() ?? status.name ?? null, email: status.email ?? null, google };
     },
-    openExternal: (url) => shell.openExternal(url),
+    openExternal: async (url) => { if (!refusedOutsideLink(url)) await shell.openExternal(url); },
   });
 
   // ── Expired free trial (toaster policy Phase 0) ─────────────────────────
@@ -514,7 +523,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     const hasApiKey = !!nativelyKey && nativelyKey !== TRIAL_SENTINEL_KEY;
     const defaultModel = cm.getDefaultModel();
     // A selected local model is the user's own AI too (hasOwnAiKey leaves Ollama out on purpose).
-    const hasOwnAi = hasOwnAiKey(cm.getAllCredentials(), { codexReady: codexRouteReady() }) || usesLocalModel(defaultModel);
+    const hasOwnAi = hasOwnAiKey(cm.getCredentialsForOwnKeyCheck(), { codexReady: codexRouteReady() }) || usesLocalModel(defaultModel);
     const hasPro = isLicensed();
     const trialExpiresAt = cm.getTrialExpiresAt();
     // The answer path's own routing: a plan user whose default is another model's id is still answered by Natively.
@@ -709,7 +718,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         expired: true,
         licensed,
         hasRealNativelyKey: !!nativelyKey && nativelyKey !== TRIAL_SENTINEL_KEY,
-        hasOwnAiKey: hasOwnAiKey(cm.getAllCredentials(), { codexReady: codexRouteReady() }),
+        hasOwnAiKey: hasOwnAiKey(cm.getCredentialsForOwnKeyCheck(), { codexReady: codexRouteReady() }),
         wipedForThisTrial: sm.get('trialExpiryWipedFor') === trialId,
       });
 
@@ -2190,6 +2199,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (!saved) return { success: false, error: 'settings_store_degraded' };
     // The next connect (or reconnect) of every provider reads the new list.
     setSttDictionaryTerms(saved);
+    appState.refreshSpeechTerms();
     return { success: true, terms: saved };
   });
 
@@ -2792,8 +2802,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       message: string,
       imagePaths?: string[],
       context?: string,
-      options?: { skipSystemPrompt?: boolean; ignoreKnowledgeMode?: boolean; surface?: 'live' | 'chat'; liveQuestion?: boolean; parallel?: boolean; clientRequestId?: string },
+      options?: { skipSystemPrompt?: boolean; ignoreKnowledgeMode?: boolean; surface?: 'live' | 'chat'; liveQuestion?: boolean; parallel?: boolean; clientRequestId?: string; documentIds?: unknown },
     ): Promise<null> => {
+      const documentIds = heldDocumentIds(options?.documentIds);
       let myController: AbortController | null = null;
       let _manualFgToken: string | null = null;
       // The Answer button routes a SPOKEN question through this handler
@@ -3362,6 +3373,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                 modeId: modeInfo?.id ?? null,
                 explicitSkillId: activatedSkillId,
               }),
+              attachedDocumentIds: documentIds,
               surface: 'manual-chat',
               readingSurface: answerSurface === 'chat',
               diagramTurn: v3DiagramTurn(manualDiagramTurn),
@@ -3838,6 +3850,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                 chars: finalText.length,
               });
             }
+            if (!v3Truncated && finalText.trim()) markDocumentsAnswered(documentIds);
             event.sender.send('gemini-stream-done', {
               finalText,
               streamId: myStreamId,
@@ -5893,6 +5906,9 @@ export function initializeIpcHandlers(appState: AppState): void {
           // The user's repositories (#781), which the V3 composer carries as code_repos.
           const codeReposBlock = await (require('./services/answerPersonalContext') as typeof import('./services/answerPersonalContext')).codeReposBlockForAnswers(message);
           if (codeReposBlock) context = context ? `${context}\n\n${codeReposBlock}` : codeReposBlock;
+          // The documents attached to this question, which the V3 composer carries as attached_documents.
+          const documentBlock = documentBlockForAnswer(documentIds, { question: message, spoken: options?.liveQuestion === true }).block;
+          if (documentBlock) context = context ? `${context}\n\n${documentBlock}` : documentBlock;
         }
         const legacyWebSearchBlock = await webSearchBlockPromise;
         if (legacyWebSearchBlock) {
@@ -6291,7 +6307,7 @@ export function initializeIpcHandlers(appState: AppState): void {
             // post-filter — a divergence here is invisible from either one.
             firstUsefulDeadlineMs: applyAdaptiveTtft(
               (imagePaths?.length ?? 0) > 0
-                ? totalHardTimeoutMs({ isLocal: usingLocalLlm, isVisionTurn: true, viaServerCascade })
+                ? totalHardTimeoutMs({ isLocal: usingLocalLlm, isVisionTurn: true, viaServerCascade, readsImagesLocally: answerLlm.readsImagesLocally?.() === true })
                 : firstUsefulDeadlineMs(answerPlan.answerType, usingLocalLlm, viaServerCascade, usingUserEndpoint, observedUserEndpointLatency),
               { llmHelper: answerLlm as any, hasImages: (imagePaths?.length ?? 0) > 0, inputTokens: _estimatePerfTokens(`${message ?? ''}${context ?? ''}`) },
             ),
@@ -8065,6 +8081,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                 chars: fullResponse.length,
               });
             }
+            if (!manualIncomplete && (finalText ?? fullResponse).trim()) markDocumentsAnswered(documentIds);
             event.sender.send('gemini-stream-done', {
               ...(finalText ? { finalText } : {}),
               streamId: myStreamId,
@@ -8366,7 +8383,9 @@ export function initializeIpcHandlers(appState: AppState): void {
               // exported constants) — never echo arbitrary provider text here.
               const safe = isCodexAuthError(streamError)
                 ? streamError.message
-                : "The model failed before generating an answer, so I won't guess from your profile. Please try again.";
+                // Ollama is down or the on-device switch refused: say that, and what to do.
+                : (require('./llm/localAnswerNotice') as typeof import('./llm/localAnswerNotice')).localNoticeFrom(streamError)
+                ?? "The model failed before generating an answer, so I won't guess from your profile. Please try again.";
               finalGenerationMode = 'provider_error_no_answer';
               sessionWriteDecision = decideSessionWritePolicy({
                 finalGenerationMode,
@@ -8782,6 +8801,32 @@ export function initializeIpcHandlers(appState: AppState): void {
     if (!enabled) void funnelTelemetry.tick();
     return { success: true };
   });
+
+  appState.directAssistStreaming = () => activeDirectAssistByRequest.size > 0;
+  safeHandle('get-hands-free-answers', async () => appState.getHandsFreeAnswers());
+
+  safeHandle('set-hands-free-answers', async (_, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') return { success: false, error: 'invalid_argument' };
+    return appState.setHandsFreeAnswers(enabled) ? { success: true } : { success: false, error: 'not_saved' };
+  });
+
+  // The answer bank (services/answerBank): the user's own file, matched on this computer.
+  const answerBank = () => (require('./services/answerBank') as typeof import('./services/answerBank')).getAnswerBank();
+  (require('./services/answerBank') as typeof import('./services/answerBank'))
+    .setAnswerBankEmbedder(() => appState.getRAGManager?.()?.getEmbeddingPipeline()?.getBundledLocalProvider() ?? null);
+  safeHandle('answer-bank:status', async () => answerBank().status());
+  safeHandle('answer-bank:set-enabled', async (_, enabled: unknown) => {
+    if (typeof enabled !== 'boolean') return { success: false, error: 'invalid_argument' };
+    if (!SettingsManager.getInstance().set('answerBank', enabled)) return { success: false, error: 'settings_store_degraded' };
+    if (enabled) void answerBank().warm();
+    return { success: true };
+  });
+  safeHandle('answer-bank:show-file', async () => {
+    shell.showItemInFolder(answerBank().file);
+    return { success: true };
+  });
+  // After start-up has settled: the first run embeds every phrasing (then cached on disk).
+  setTimeout(() => { try { void answerBank().warm(); } catch (e: any) { console.warn('[AnswerBank] not started:', e?.message); } }, 12_000).unref?.();
 
   safeHandle('get-stealth-shortcut-guard', async () => {
     return appState.getStealthShortcutGuardEnabled();
@@ -9341,6 +9386,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       history,
       transcript: candidate.transcript as string | undefined,
       imagePaths,
+      documentIds: heldDocumentIds(candidate.documentIds),
       requestedLanguage: candidate.requestedLanguage as string | undefined,
       requestedFormat: candidate.requestedFormat as string | undefined,
       maxContextChars,
@@ -9530,6 +9576,7 @@ export function initializeIpcHandlers(appState: AppState): void {
     };
     activeDirectAssistBySurface.set(surfaceKey, active);
     activeDirectAssistByRequest.set(requestKey, active);
+    appState.noteAnswerAskedFor();
 
     const onSenderDestroyed = (): void => { active.stoppedBy ??= 'session_ended'; controller.abort(); };
     event.sender.once?.('destroyed', onSenderDestroyed);
@@ -9609,11 +9656,13 @@ export function initializeIpcHandlers(appState: AppState): void {
     try {
       const personal = require('./services/answerPersonalContext') as typeof import('./services/answerPersonalContext');
       const ctx = personal.personalContextForAnswers({ explicitSkillId: directSkill?.id ?? null });
-      if (ctx.standingSkills) {
+      // With the answer style and the interview brief's own instructions, when set.
+      const standing = personal.instructionsForSkillSlot(ctx);
+      if (standing) {
         directSkill = Object.freeze({
           id: directSkill?.id ?? 'always-on',
           name: directSkill?.name ?? 'Use in every answer',
-          instructions: directSkill ? `${directSkill.instructions}\n\n${ctx.standingSkills}` : ctx.standingSkills,
+          instructions: directSkill ? `${directSkill.instructions}\n\n${standing}` : standing,
         });
       }
       const facts = personal.renderPersonalContextBlock(ctx, { includeSkills: false });
@@ -9621,6 +9670,19 @@ export function initializeIpcHandlers(appState: AppState): void {
     } catch (error) {
       console.warn('[direct-assist] personal context unavailable, proceeding without it:', (error as Error)?.message);
     }
+
+    // Cut to the question: whole when short, else the passages that fit it.
+    const attachedDocuments = request.documentIds?.length ? (() => {
+      const onDevice = appState.processingHelper.getLLMHelper().selectionStaysOnDevice() === true;
+      return documentBlockForAnswer(request.documentIds, {
+        question: `${resolvedSkill.currentRequest}\n${request.transcript ?? ''}`,
+        context: meetingTranscript,
+        spoken: request.source !== 'typed',
+        onDevice,
+        smallModel: onDevice || selection.provider === 'ollama'
+          || directAssistPromptTooSmallFor(PROMPT_CHARS, { selection, contextWindowTokens, maxContextChars: request.maxContextChars }),
+      }).block;
+    })() : '';
 
     const directRequest: DirectAssistRequestInput = Object.freeze({
       requestId: request.requestId,
@@ -9634,6 +9696,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       history: request.history,
       transcript: request.transcript,
       meetingTranscript,
+      ...(attachedDocuments ? { attachedDocuments } : {}),
       imagePaths: request.imagePaths,
       requestedLanguage: request.requestedLanguage,
       requestedFormat: request.requestedFormat,
@@ -9681,6 +9744,8 @@ export function initializeIpcHandlers(appState: AppState): void {
       ): void => {
         if (terminalSent) return;
         terminalSent = true;
+        // Before the event: the overlay settles its documents on it.
+        if (payload.type === 'done') markDocumentsAnswered(request.documentIds);
         sendDirectAssistEventAndMirror(event.sender, payload);
         if (payload.type === 'done') {
           answeredByRung(payload);
@@ -10360,7 +10425,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         nativelyKey: cm.getNativelyApiKey(),
         trialSentinel: TRIAL_SENTINEL_KEY,
         licensed: isLicensed(),
-        hasOwnAiKey: hasOwnAiKey(cm.getAllCredentials(), { codexReady: codexRouteReady() }),
+        hasOwnAiKey: hasOwnAiKey(cm.getCredentialsForOwnKeyCheck(), { codexReady: codexRouteReady() }),
         // First users only: someone with a meeting of their own is not one.
         hasMeetings: DatabaseManager.getInstance().hasOwnMeeting(),
       });
@@ -14861,7 +14926,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         const nativelyKey = cm.getNativelyApiKey();
         const eligible = !isLicensed()
           && !(!!nativelyKey && nativelyKey !== TRIAL_SENTINEL_KEY)
-          && !hasOwnAiKey(cm.getAllCredentials(), { codexReady: codexRouteReady() });
+          && !hasOwnAiKey(cm.getCredentialsForOwnKeyCheck(), { codexReady: codexRouteReady() });
 
         // An expired trial owes its once-only profile wipe, which clearing the token below
         // would skip: settle it first (a no-op for a live trial). For an eligible user this
@@ -15682,7 +15747,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       return {
         hasGeminiKey: hasKey(creds.geminiApiKey),
         hasGroqKey: hasKey(creds.groqApiKey),
-        hasOpenaiKey: hasKey(creds.openaiApiKey),
+        // Through the getter, so a source build also counts OPENAI_API_KEY from the
+        // environment and the model picker lists OpenAI. Packaged: stored key only.
+        hasOpenaiKey: hasKey(CredentialsManager.getInstance().getOpenaiApiKey()),
         hasClaudeKey: hasKey(creds.claudeApiKey),
         hasDeepseekKey: hasKey(creds.deepseekApiKey),
         hasNvidiaNimKey: hasKey(creds.nvidiaNimApiKey),
@@ -15708,9 +15775,9 @@ export function initializeIpcHandlers(appState: AppState): void {
         // Any AI route of the user's own, by the same rule the Trial ended card
         // uses (custom and cURL providers count), so the card scheduler and
         // main never disagree about who is "key-less".
-        hasOwnAiKey: hasOwnAiKey(creds, { codexReady: codexRouteReady() }),
+        hasOwnAiKey: hasOwnAiKey(CredentialsManager.getInstance().getCredentialsForOwnKeyCheck(), { codexReady: codexRouteReady() }),
         googleServiceAccountPath: creds.googleServiceAccountPath || null,
-        sttProvider: creds.sttProvider || 'none',
+        sttProvider: CredentialsManager.getInstance().getSttProvider(),
         nvidiaNimSttModel: creds.nvidiaNimSttModel || 'nemotron-asr-streaming',
         groqSttModel: creds.groqSttModel || 'whisper-large-v3-turbo',
         // Resolved, not raw: a stored id the catalogue has since dropped reads
@@ -15720,7 +15787,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           openai: CredentialsManager.getInstance().getSttModel('openai'),
         },
         hasSttGroqKey: hasKey(creds.groqSttApiKey),
-        hasSttOpenaiKey: hasKey(creds.openAiSttApiKey),
+        hasSttOpenaiKey: hasKey(CredentialsManager.getInstance().getOpenAiSttApiKey()),
         hasDeepgramKey: hasKey(creds.deepgramApiKey),
         hasElevenLabsKey: hasKey(creds.elevenLabsApiKey),
         hasAzureKey: hasKey(creds.azureApiKey),
@@ -15955,6 +16022,7 @@ export function initializeIpcHandlers(appState: AppState): void {
         | 'nvidia_nim'
         | 'natively'
         | 'local-whisper'
+        | 'local-server'
         | 'apple-speech',
     ) => {
       try {
@@ -18404,6 +18472,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       const allowedSystemSettingsUrl =
         parsed.protocol === 'x-apple.systempreferences:' && process.platform === 'darwin';
 
+      // A compose window or a prefilled search carries the user's text out.
+      if (allowedWebUrl && refusedOutsideLink(url)) return { ok: false };
+
       if (allowedWebUrl || allowedSystemSettingsUrl) {
         // A checkout link leaves with the install id, the surface and the
         // product on it, so a purchase can be tied back to where it started,
@@ -18514,8 +18585,9 @@ export function initializeIpcHandlers(appState: AppState): void {
       _,
       question?: string,
       imagePaths?: string[],
-      options?: { promptInstruction?: string; domContext?: string; domContextEnvelope?: unknown },
+      options?: { promptInstruction?: string; domContext?: string; domContextEnvelope?: unknown; documentIds?: unknown },
     ) => {
+      const documentIds = heldDocumentIds(options?.documentIds);
       // The press, for the answer's latency trace (PiTraceInit.startedAt).
       const pressedAt = tracerNow();
       // When the press was made, on the clock the session stamps answers with.
@@ -18761,6 +18833,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                 ? options.promptInstruction
                 : undefined,
             domContext: effectiveDomContext,
+            documentIds,
           },
         ));
         // The refusal-triggered retry of #647's Problem A. The refusal ("I
@@ -18809,6 +18882,7 @@ export function initializeIpcHandlers(appState: AppState): void {
                         ? options.promptInstruction
                         : undefined,
                     domContext: effectiveDomContext,
+                    documentIds,
                     // The cropped image is still read by the answer itself.
                     ...(screenFromImage ? { screenFromImage: true } : {}),
                     // No screenContext on the retry: the pre-pass described
@@ -18909,6 +18983,7 @@ export function initializeIpcHandlers(appState: AppState): void {
           });
           pressDone(pressKind);
         } catch { /* analytics never touches the answer */ }
+        if (pressKind === 'answered') markDocumentsAnswered(documentIds);
         try { if (pressKind) appState.onManualWhatToAnswerEnded?.(autoAnswerPress, pressKind); } catch { /* never touches the answer */ }
       }
       return pressResult;
@@ -19964,6 +20039,8 @@ export function initializeIpcHandlers(appState: AppState): void {
     // join it (or replace a queued one, such as a calendar auto-start).
     const block = resumeBlockReason({ exists: !!details, meetingActive: appState.getIsMeetingActive() || appState.hasPendingMeetingStart() });
     if (block) return { success: false, code: block };
+    // A practice interview is no meeting: resumed as one, its lines would reach the notes and memory.
+    if (details?.detailedSummary?.practice) return { success: false, code: 'practice' };
     const deviceId = (v: unknown): string | null => (typeof v === 'string' && v ? v : null);
     try {
       await appState.startMeeting({
@@ -20226,6 +20303,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       try {
         const { buildMailtoLink } = require('./utils/emailUtils');
         const mailtoUrl = buildMailtoLink(to, subject, body);
+        if (refusedOutsideLink(mailtoUrl)) return { success: false, error: 'on_device' };
         await shell.openExternal(mailtoUrl);
         return { success: true };
       } catch (error: any) {
@@ -21696,6 +21774,7 @@ export function initializeIpcHandlers(appState: AppState): void {
       const orchestrator = appState.getKnowledgeOrchestrator();
       if (!orchestrator) return { success: false, error: 'Knowledge engine not initialized.' };
 
+      if (onDeviceOnly()) return { success: false, error: ON_DEVICE_SEND_MESSAGE };
       const { resolveCompanySearchProvider } = require('./services/resolveCompanySearchProvider');
       const provider = resolveCompanySearchProvider();
       if (!provider || typeof provider.extractUrl !== 'function') {

@@ -140,18 +140,19 @@ const FollowUpEmailModal: React.FC<FollowUpEmailModalProps> = ({ isOpen, onClose
     const handleSendGmail = async () => {
         rememberFinalText();
         const gmailUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(recipientEmail)}&su=${encodeURIComponent(subject)}&body=${encodeURIComponent(emailBody)}`;
-        await window.electronAPI?.openExternal(gmailUrl);
-        onClose();
+        const opened = await window.electronAPI?.openExternal(gmailUrl);
+        // Not opened (the on-device switch says so itself): keep the edited draft on screen.
+        if (opened?.ok !== false) onClose();
     };
 
     const handleSendDefault = async () => {
         rememberFinalText();
-        await window.electronAPI?.openMailto({
+        const opened = await window.electronAPI?.openMailto({
             to: recipientEmail,
             subject: subject,
             body: emailBody
         });
-        onClose();
+        if (opened?.success !== false) onClose();
     };
 
 

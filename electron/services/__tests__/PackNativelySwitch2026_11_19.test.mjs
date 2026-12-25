@@ -542,7 +542,7 @@ test('a cleared or refused key puts the pack\'s remembered settings back before 
   const at = src.indexOf('private applyNativelyAutoDefaultRevert(');
   const body = src.slice(at, at + 1200);
   const memo = body.indexOf('this.putBackPackSwitch(reason, changed);');
-  const fallback = body.indexOf("this.credentials.defaultModel = 'gemini-3.1-flash-lite'");
+  const fallback = body.search(/this\.credentials\.defaultModel = [^;]*'gemini-3\.1-flash-lite'/);
   assert.ok(memo > 0 && fallback > memo, 'the pack memory is put back before the Gemini fallback');
   const put = src.slice(src.indexOf('private putBackPackSwitch('), src.indexOf('private putBackPackSwitch(') + 4000);
   // The reranker and embeddings come back too, embeddings through the

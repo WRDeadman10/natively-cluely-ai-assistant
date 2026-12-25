@@ -13,7 +13,7 @@
 // the notes pipeline alike.
 
 /** The origins the session writes. Anything else is stored as NULL. */
-const KNOWN_ORIGINS = new Set(['stt', 'manual_chat', 'assistant', 'system_instruction', 'test']);
+const KNOWN_ORIGINS = new Set(['stt', 'manual_chat', 'assistant', 'system_instruction', 'test', 'practice']);
 
 /**
  * The stored form of "an assistant line that answers typed chat". In memory

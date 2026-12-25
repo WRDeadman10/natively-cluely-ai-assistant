@@ -4,12 +4,23 @@
 
 import * as path from 'path';
 
-export type NotesExportFormat = 'pdf' | 'html';
+/** 'md' and 'txt' are the transcript's (transcriptExport.ts). */
+export type NotesExportFormat = 'pdf' | 'html' | 'md' | 'txt';
 
 export const NOTES_EXPORT_FILTERS: Record<NotesExportFormat, { name: string; extensions: string[] }> = {
     pdf: { name: 'PDF document', extensions: ['pdf'] },
     html: { name: 'Web page', extensions: ['html'] },
+    md: { name: 'Markdown', extensions: ['md'] },
+    txt: { name: 'Plain text', extensions: ['txt'] },
 };
+
+const EXPORT_TITLES: Record<NotesExportFormat, string> = {
+    pdf: 'Export notes as PDF', html: 'Share notes as a file', md: 'Save the transcript', txt: 'Save the transcript',
+};
+/** What the save dialog says at the top. */
+export function exportDialogTitle(format: NotesExportFormat): string {
+    return EXPORT_TITLES[format];
+}
 
 const WINDOWS_DEVICE_NAME_RE = /^(?:con|prn|aux|nul|com\d|lpt\d|conin\$|conout\$)$/i;
 

@@ -1262,7 +1262,8 @@ export class IntelligenceEngine extends EventEmitter {
         // data (activeDesignShareable). Read live: the selected model changes.
         try {
             const scope = require('./context-intelligence/policies/provider-scope-policy') as typeof import('./context-intelligence/policies/provider-scope-policy');
-            scope.registerOnDeviceModelProbe(() => this.llmHelper.isUsingOllama?.() === true);
+            // Not isUsingOllama: its address may be another computer's, and its model one of Ollama's cloud models.
+            scope.registerOnDeviceModelProbe(() => this.llmHelper.answersOnThisComputer?.() === true);
         } catch { /* the scope alone decides */ }
         this.initializeLLMs();
 
@@ -2545,7 +2546,7 @@ export class IntelligenceEngine extends EventEmitter {
         })();
     }
 
-    async runWhatShouldISay(question?: string, confidence: number = 0.8, imagePaths?: string[], options?: { speculative?: boolean; skipCooldown?: boolean; screenContext?: ScreenContext; screenFromImage?: boolean; promptInstruction?: string; activeSkill?: { id: string; name: string; promptBlock: string }; domContext?: string; forceFresh?: boolean; pressedAt?: number; answeredBefore?: number; attachedByUser?: boolean; finishedQuestionOfPress?: boolean; answerRef?: AnswerRef }): Promise<string | null> {
+    async runWhatShouldISay(question?: string, confidence: number = 0.8, imagePaths?: string[], options?: { speculative?: boolean; skipCooldown?: boolean; screenContext?: ScreenContext; screenFromImage?: boolean; promptInstruction?: string; activeSkill?: { id: string; name: string; promptBlock: string }; domContext?: string; documentIds?: readonly string[]; forceFresh?: boolean; pressedAt?: number; answeredBefore?: number; attachedByUser?: boolean; finishedQuestionOfPress?: boolean; answerRef?: AnswerRef }): Promise<string | null> {
         // The question the turn actually answered, read out of the inner run.
         // A Cmd+1 press passes none (it is resolved from the transcript), and
         // recording `question` filed the turn under whatever question last
@@ -2652,7 +2653,7 @@ export class IntelligenceEngine extends EventEmitter {
         return answer;
     }
 
-    private async runWhatShouldISayInner(question?: string, confidence: number = 0.8, imagePaths?: string[], options?: { speculative?: boolean; skipCooldown?: boolean; screenContext?: ScreenContext; screenFromImage?: boolean; promptInstruction?: string; activeSkill?: { id: string; name: string; promptBlock: string }; domContext?: string; forceFresh?: boolean; pressedAt?: number; answeredBefore?: number; attachedByUser?: boolean; turnOut?: { question?: string; writeDecision?: SessionWriteDecision }; pressWatch?: PressCompletionWatch | null; answerRef?: AnswerRef }): Promise<string | null> {
+    private async runWhatShouldISayInner(question?: string, confidence: number = 0.8, imagePaths?: string[], options?: { speculative?: boolean; skipCooldown?: boolean; screenContext?: ScreenContext; screenFromImage?: boolean; promptInstruction?: string; activeSkill?: { id: string; name: string; promptBlock: string }; domContext?: string; documentIds?: readonly string[]; forceFresh?: boolean; pressedAt?: number; answeredBefore?: number; attachedByUser?: boolean; turnOut?: { question?: string; writeDecision?: SessionWriteDecision }; pressWatch?: PressCompletionWatch | null; answerRef?: AnswerRef }): Promise<string | null> {
         const now = Date.now();
         // Intelligence OS observe-only trace (Phase 1). Zero-cost NO-OP unless
         // intelligence_trace_enabled is on. Committed at the primary final-answer emit
@@ -3394,7 +3395,7 @@ export class IntelligenceEngine extends EventEmitter {
                         recordWtaCancellation();
                         return null;
                     }
-                    if (fr.isClarification && fr.clarificationText && !isSpeculative && !_wtaHasVisualContext) {
+                    if (fr.isClarification && fr.clarificationText && !isSpeculative && !_wtaHasVisualContext && !options?.documentIds?.length) {
                         piTelemetry.emit('wta_context_free_clarification', { surface: 'what_to_answer', via: (fr as any).resolvedVia ?? 'clarification' });
                         this.session.addAssistantMessage(fr.clarificationText, undefined, 'what_to_answer');
                         this.emit('suggested_answer', fr.clarificationText, extractedQuestion.latestQuestion || 'inferred', 0.9, generationId);
@@ -4749,7 +4750,7 @@ export class IntelligenceEngine extends EventEmitter {
                 // WTA's THREE visual channels — screen-OCR and DOM context took
                 // the same dead-end — so the bypass now uses the engine's own
                 // visual-context predicate rather than re-deriving a subset.
-                && !_wtaHasVisualContext
+                && !_wtaHasVisualContext && !options?.documentIds?.length
                 // And a clarify born of a reference-bound mode with ZERO files
                 // is not actionable — there is no universe to disambiguate
                 // into. See clarificationIsActionable (refusalPolicy.ts).
@@ -5030,6 +5031,7 @@ export class IntelligenceEngine extends EventEmitter {
                         // What the user told the app about themselves: About you (Cue Cards, Pro),
                         // the facts in the mode's Real-time prompt, "Use in every answer" skills.
                         ...(require('./services/answerPersonalContext') as typeof import('./services/answerPersonalContext')).personalContextForAnswers({ answerType: answerPlan.answerType, modeId: snapshotModeInfo?.id, explicitSkillId: options?.activeSkill?.id ?? null }),
+                        attachedDocumentIds: options?.documentIds,
                         surface: 'what-to-answer',
                         // The user's own spoken line was chosen above: its "we" is theirs.
                         questionSpeaker: askedByApp ? 'app' : questionSpokenByUser && !question?.trim() ? 'user' : 'other',
@@ -5438,6 +5440,7 @@ export class IntelligenceEngine extends EventEmitter {
                 generationId,
                 ...(wtaContextOsGeneration ? { contextOsGeneration: wtaContextOsGeneration } : {}),
                 ...(wtaV3Prompt ? { v3Prompt: wtaV3Prompt } : {}),
+                ...(options?.documentIds?.length ? { documentIds: options.documentIds } : {}),
                 ...(wtaDiagramTurn && (wtaDiagramTurn.signals || wtaDiagramTurn.turnBlock) ? { diagramTurn: wtaDiagramTurn } : {}),
             });
 
@@ -5632,6 +5635,7 @@ export class IntelligenceEngine extends EventEmitter {
                     viaServerCascade,
                     isUserEndpoint,
                     observedUserEndpointLatency,
+                    readsImagesLocally: isVisionTurn && answerLlm.readsImagesLocally?.() === true,
                 }),
                 { llmHelper: answerLlm, hasImages: isVisionTurn, inputTokens: estimateTokens(`${preparedTranscript ?? ''}${candidateProfile ?? ''}`) },
             );

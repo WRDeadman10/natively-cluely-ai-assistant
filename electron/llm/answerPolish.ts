@@ -18,6 +18,7 @@
 // Pure logic, no I/O, no LLM — callers own any regeneration.
 
 import { isProviderRejectionLine } from './providerErrorClassifier';
+import { isLocalAnswerNotice } from './localAnswerNotice';
 
 // ── Artifact cleanup ─────────────────────────────────────────────────────────
 
@@ -290,8 +291,9 @@ const PROVIDER_TRANSPORT_ERROR_TEXT =
 export function isProviderTransportError(text: string): boolean {
   if (!text) return false;
   // The permanent-rejection line (issue #543) carries the provider's own
-  // explanation, so it is matched by its fixed app-authored prefix.
-  return text.trim() === PROVIDER_TRANSPORT_ERROR_TEXT || isProviderRejectionLine(text);
+  // explanation, so it is matched by its fixed app-authored prefix. So are the
+  // lines about Ollama and the on-device switch (localAnswerNotice.ts).
+  return text.trim() === PROVIDER_TRANSPORT_ERROR_TEXT || isProviderRejectionLine(text) || isLocalAnswerNotice(text);
 }
 
 /** A leading META-COMMENTARY preamble the model sometimes emits before the real

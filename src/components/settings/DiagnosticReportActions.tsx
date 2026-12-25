@@ -13,6 +13,7 @@ const FAILURE_TEXT: Record<string, string> = {
   network: 'Could not reach Natively to send it. Copy the report and e-mail it to us instead.',
   unavailable: 'Natively could not take the report just now. Try again later, or copy it and e-mail it to us.',
   rate_limited: 'You have already sent several reports today. Copy this one and e-mail it to us instead.',
+  on_device: 'Not sent: "Keep everything on this computer" is on. Turn it off in Settings › General to send the report.',
   rejected: 'Natively did not accept the report. Copy it and e-mail it to us instead.',
 };
 

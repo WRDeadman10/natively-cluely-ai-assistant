@@ -19,6 +19,7 @@ import { EventEmitter } from 'events';
 import { sttProviderName } from './sttFailover';
 
 export const MISSING_STT_KEY_CODE = 'stt_key_missing';
+export const ON_DEVICE_STT_CODE = 'stt_on_device_only';
 
 /** What the overlay shows (src/lib/sttErrorMapper.ts shows it as written). */
 export function missingSttKeyMessage(provider: string): string {
@@ -30,7 +31,8 @@ export class MissingKeySTT extends EventEmitter {
     private active = false;
     private reportScheduled = false;
 
-    constructor(readonly provider: string) {
+    /** `reason`: another cause than a missing key (the on-device switch refusing a cloud provider). */
+    constructor(readonly provider: string, private readonly reason?: string) {
         super();
     }
 
@@ -48,8 +50,8 @@ export class MissingKeySTT extends EventEmitter {
         setImmediate(() => {
             this.reportScheduled = false;
             if (!this.active || this.listenerCount('error') === 0) return;
-            this.emit('error', Object.assign(new Error(missingSttKeyMessage(this.provider)), {
-                code: MISSING_STT_KEY_CODE,
+            this.emit('error', Object.assign(new Error(this.reason ?? missingSttKeyMessage(this.provider)), {
+                code: this.reason ? ON_DEVICE_STT_CODE : MISSING_STT_KEY_CODE,
                 terminal: true,
             }));
         });

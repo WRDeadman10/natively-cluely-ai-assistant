@@ -40,6 +40,7 @@
 import { processSingleton, resetProcessSingleton, setProcessSingleton } from '../extensions/singleton';
 import type { RankedCandidate, RerankCandidate } from '../extensions/types';
 import { aiErrorFields } from '../telemetry/userRunAi.mjs';
+import { onDeviceOnly } from '../onDevice/policy';
 
 /** Default per-call ceiling. Matches the Phase 2 host `rerank` timeout. */
 export const EXTENSION_RERANK_TIMEOUT_MS = 10_000;
@@ -189,6 +190,9 @@ export class RerankerRegistry {
    */
   activeExtensionId(): string | null {
     if (!this.options.isEnabled()) return null;
+    // An extension is a program of its own (and may start others), so nobody can
+    // promise the question and the passages stay here. The built-in one can.
+    if (onDeviceOnly()) return null;
     const source = this.options.source;
     if (!source) return null;
 

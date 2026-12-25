@@ -22,7 +22,7 @@ export const RENDERER_SCHEMA_VERSION = 1;
 // Copy of SETTINGS_NAV_ORDER in src/components/SettingsOverlay.tsx (a test
 // keeps the two equal).
 export const SETTINGS_TAB_IDS = Object.freeze([
-  'general', 'plans', 'ai-providers', 'retrieval', 'audio', 'overlay', 'calendar',
+  'general', 'interview', 'plans', 'ai-providers', 'retrieval', 'audio', 'overlay', 'calendar',
   'keybinds', 'phone-mirror', 'connections', 'intelligence', 'help', 'about',
 ]);
 

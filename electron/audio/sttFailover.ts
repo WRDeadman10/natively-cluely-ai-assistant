@@ -138,6 +138,7 @@ export const STT_PROVIDER_NAMES: Record<string, string> = {
     natively: 'Natively',
     nvidia_nim: 'NVIDIA NIM',
     'local-whisper': 'the local model',
+    'local-server': 'your local speech server',
     'apple-speech': 'Apple Speech',
 };
 
@@ -149,7 +150,7 @@ export function sttProviderName(id: string): string {
 export type FailoverCause = 'quota' | 'other';
 
 /** Providers whose key the user brings, so "your key" and its credit limit are theirs to check. */
-const KEYLESS_STT_PROVIDERS = new Set(['natively', 'local-whisper', 'apple-speech']);
+const KEYLESS_STT_PROVIDERS = new Set(['natively', 'local-whisper', 'local-server', 'apple-speech']);
 
 /**
  * "Transcribing with Deepgram while Soniox is down." — or, when the provider

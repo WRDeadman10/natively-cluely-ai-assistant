@@ -8,6 +8,7 @@
 // answer.
 
 import curl2Json from '@bany/curl-to-json';
+import { isLoopbackUrl, namesCloudModel, onDeviceOnly } from '../services/onDevice/policy';
 //
 // Why this exists: cloud providers (OpenAI/Claude/Gemini/Groq) have known,
 // fixed vision support. Local providers don't — an Ollama install can hold any
@@ -256,6 +257,12 @@ function isPrivateHost(rawHost: string): boolean {
   return false;
 }
 
+/** The strict rule of the on-device switch, whether it is on or not (its Settings card shows it beforehand). */
+export function customProviderStaysOnThisComputer(provider: { curlCommand?: string }): boolean {
+  const command = provider.curlCommand || '';
+  return isLoopbackUrl(requestUrl(command)) && !namesCloudModel(command.replace(/\\"/g, '"'));
+}
+
 /**
  * Decide whether a custom provider's endpoint is on this machine or the local
  * network, so local-only mode keeps using it and the chain doesn't treat it as
@@ -263,11 +270,16 @@ function isPrivateHost(rawHost: string): boolean {
  * (requestUrl) for a loopback / link-local / RFC-1918 address.
  *
  * An explicit `localOnly` flag, when present, wins over URL detection.
+ *
+ * "Keep everything on this computer" is stricter: this computer's own address
+ * only (not the network, whatever the flag says), and not an Ollama model that
+ * Ollama itself runs in its cloud.
  */
 export function customProviderIsLocal(
   provider: { curlCommand?: string; localOnly?: boolean } | null | undefined,
 ): boolean {
   if (!provider) return false;
+  if (onDeviceOnly()) return customProviderStaysOnThisComputer(provider);
   if (typeof provider.localOnly === 'boolean') return provider.localOnly;
   const url = requestUrl(provider.curlCommand || '');
   if (!url) return false;

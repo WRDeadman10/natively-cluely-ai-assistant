@@ -34,7 +34,7 @@ import {
 } from '../policies/provider-scope-policy';
 import type { AnswerSurface, EvidenceScope } from '../contracts/types';
 import type { ProviderDataScope } from '../../llm/ProviderRouter';
-import { describeUserInstructionDelivery } from '../../llm/userInstructionContract';
+import { analyzeUserInstructions, describeUserInstructionDelivery, userInstructionsOverrideAppLength } from '../../llm/userInstructionContract';
 import { readSelectionStaysOnDevice } from '../../llm/activeCustomProvider';
 import { SPEECH_WINDOW_HISTORY_CHARGE_MAX } from '../../llm/conversationHistoryPolicy';
 
@@ -190,6 +190,23 @@ export interface BridgeInput {
    * Profile data: it leaves with the profile_history scope or not at all.
    */
   codeRepos?: string;
+  /**
+   * The user's answer-bank points for this question (services/answerBank).
+   * Undefined: looked up here, for a question heard in the meeting. '' sends none.
+   * Profile data: it leaves with the profile_history scope, or stays with a model on this computer.
+   */
+  preparedNotes?: string;
+  /** Ids of the documents the user attached to this question (utils/overlayDocumentAttach): the reference_files scope. */
+  attachedDocumentIds?: readonly string[];
+  /**
+   * The active interview brief (services/interviewBrief). Profile data: it leaves with the profile_history scope, or
+   * stays with a model on this computer. See ComposeInput.interviewBrief.
+   */
+  interviewBrief?: import('../../services/interviewBrief/briefCore').BriefPrompt;
+  /** The user's answer format and tone (services/answerStyle). See ComposeInput.answerStyle. */
+  answerStyle?: string;
+  /** The one-true-story line of a behavioural question (services/answerStyle). */
+  starStory?: string;
   /** The APP's per-turn length default — see ComposeInput.defaultLengthDirective. Never concatenate it onto realtimeInstruction. */
   defaultLengthDirective?: string;
   /**
@@ -302,6 +319,9 @@ export interface BridgeResult {
  * Never throws. A defect in the new path must degrade to legacy, never break a
  * live answer — the same contract the wired manual-chat surface uses.
  */
+/** Modes whose answer is the user's own next line; a lecture is explained to them instead. */
+const SPEAKS_AS_USER: ReadonlySet<ModeId> = new Set<ModeId>(['general', 'technical-interview', 'looking-for-work']);
+
 /** Profile Intelligence ships in this build (premium present). Never throws; unknown = available. */
 function profileFeatureAvailable(): boolean {
   try {
@@ -324,6 +344,16 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
         sessionId: input.scope?.sessionId,
         isFollowUp: input.isFollowUp === true,
       }).catch(() => '');
+
+    // Matched on this computer and bounded (LOOKUP_DEADLINE_MS), so it overlaps retrieval too.
+    const preparedNotesPromise: Promise<string> = input.preparedNotes !== undefined
+      ? Promise.resolve(input.preparedNotes)
+      // Not the app's own screenshot request, not a coding turn, whose fixed layout the points would fight, and not a
+      // question sent with a document: it is about that file, and near-miss points were answered from instead of it.
+      : input.surface === 'what-to-answer' && !input.attachedDocumentIds?.length && input.questionSpeaker !== 'user' && input.questionSpeaker !== 'app' && input.codingTask !== true
+        ? (async () => (require('../../services/answerBank') as typeof import('../../services/answerBank')).getAnswerBank()
+          .notesFor(question, { isFollowUp: input.isFollowUp === true, few: answeredOnThisDevice() }))().catch(() => '')
+        : Promise.resolve('');
 
     const raw = input.modeTemplateType ?? 'general';
     const modeId: ModeId = isModeId(raw) ? raw : 'general';
@@ -401,6 +431,9 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
     // as a labelled referent — never evidence). Read BEFORE orchestrate(),
     // which advances the state with THIS turn's question.
     let convoSummary = input.conversationSummary;
+    // The two halves convoSummary is joined from, for the short on-device prompt, which cuts each on its own.
+    let speechPart = '';
+    let historyPart = '';
     // A caller-supplied summary (the live-transcript surfaces) is real content
     // by construction; the session fallback below decides for itself.
     //
@@ -577,6 +610,8 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
           historyScreenWithheld = rendered.screenWithheld;
           historyRecalled = rendered.recalledCount;
           if (rendered.turnCount) {
+            speechPart = speech;
+            historyPart = rendered.text;
             convoSummary = `${speech}\n\n${rendered.text}`;
             historyCarriesScreenText = rendered.carriesScreen;
             // The merged exchanges ARE completed turns to answer from, which a
@@ -649,6 +684,20 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
     const codeReposText = (await codeReposPromise).trim();
     const codeRepos = codeReposText && !isScopeDenied('profile_history', scopePolicy) ? codeReposText : undefined;
     if (codeReposText && !codeRepos) auditWithheldScopes.add('profile_history');
+    const preparedNotesText = (await preparedNotesPromise).trim();
+    const preparedNotes = preparedNotesText && (answeredOnThisDevice() || !isScopeDenied('profile_history', scopePolicy)) ? preparedNotesText : undefined;
+    if (preparedNotesText && !preparedNotes) auditWithheldScopes.add('profile_history');
+    const interviewBrief = input.interviewBrief && (answeredOnThisDevice() || !isScopeDenied('profile_history', scopePolicy)) ? input.interviewBrief : undefined;
+    if (input.interviewBrief && !interviewBrief) auditWithheldScopes.add('profile_history');
+
+    // Withheld is audit-only here: the overlay tells the user, and keeps the document for their next question.
+    const attached = input.attachedDocumentIds?.length
+      ? (require('../../utils/overlayDocumentAttach') as typeof import('../../utils/overlayDocumentAttach')).documentBlockForAnswer(input.attachedDocumentIds, {
+        question, context: convoSummary, spoken: input.surface === 'what-to-answer',
+      })
+      : null;
+    const attachedDocuments = attached?.block || undefined;
+    if (attached?.withheld) auditWithheldScopes.add('reference_files');
 
     // Persona resolution must never break a turn: a throwing factory or a null
     // return simply composes without one (today's behaviour).
@@ -694,6 +743,10 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
       standingSkills: input.standingSkills,
       answeringRules: input.answeringRules,
       codeRepos,
+      preparedNotes,
+      attachedDocuments,
+      interviewBrief,
+      answerStyle: [input.answerStyle, input.starStory].filter(Boolean).join('\n') || undefined,
       diagramTurn,
       conversationSummary: convoSummary,
       // What-to-answer answers the OTHER person's question: their "I" is theirs.
@@ -724,6 +777,45 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
       fallbackUsed: result.trace.fallbackUsed,
     });
 
+    // A model on this computer, and a user who keeps an answer bank, a brief or an answer style: the short prompt a small model can follow
+    // (services/answerBank/localPrompt.ts). Plain heard questions only, in the modes where the user speaks as
+    // themselves: with a file, a screen or page, code or a diagram in play the composed prompt carries what the turn needs. The scopes above were already applied.
+    if (input.surface === 'what-to-answer' && input.questionSpeaker !== 'user' && input.questionSpeaker !== 'app'
+      && SPEAKS_AS_USER.has(modeId) && input.hasScreenContext !== true && input.codingTask !== true && !diagramTurn && !codeRepos && scopeFilter.evidence.every((e) => e.sourceType === 'MEETING_TRANSCRIPT')
+      && question.length <= 600 && answeredOnThisDevice()) {
+      try {
+        const keepsBank = (): boolean => {
+          const bank = (require('../../services/answerBank') as typeof import('../../services/answerBank')).getAnswerBank().status();
+          return bank.enabled && bank.count > 0;
+        };
+        if (attachedDocuments || interviewBrief || input.answerStyle || input.starStory || keepsBank()) {
+          const { buildLocalPrompt } = require('../../services/answerBank/localPrompt') as typeof import('../../services/answerBank/localPrompt');
+          Object.assign(composed, buildLocalPrompt({
+            question, notes: preparedNotes, document: attachedDocuments,
+            // Withheld or empty: convoSummary is what the scopes left.
+            speech: convoSummary ? speechPart || convoSummary : undefined,
+            history: convoSummary ? historyPart : undefined,
+            transcriptEvidence: composed.packed.evidenceBlock ?? undefined,
+            defaultLength: interviewBrief?.instructions && userInstructionsOverrideAppLength(analyzeUserInstructions(interviewBrief.instructions))
+              ? undefined : input.defaultLengthDirective,
+            brief: interviewBrief, style: input.answerStyle, star: input.starStory,
+            skills: [input.standingSkills, userBio, input.modeNotes, input.answeringRules, input.realtimeInstruction].filter((s) => s?.trim()).join('\n\n'),
+          }));
+          console.log('[AnswerBank] short prompt for the on-device model');
+        }
+      } catch { /* the composed prompt stands */ }
+    }
+
+    // The same for a question typed about an attached document, with a short prompt of its own.
+    if (attachedDocuments && input.surface === 'manual-chat' && input.readingSurface !== true && SPEAKS_AS_USER.has(modeId)
+      && input.hasScreenContext !== true && input.codingTask !== true && !diagramTurn && !codeRepos
+      && scopeFilter.evidence.every((e) => e.sourceType === 'MEETING_TRANSCRIPT') && question.length <= 600 && answeredOnThisDevice()) {
+      Object.assign(composed, (require('../../utils/overlayDocumentAttach') as typeof import('../../utils/overlayDocumentAttach')).buildLocalDocumentChatPrompt({
+        question, block: attachedDocuments, conversation: convoSummary,
+        skills: [interviewBrief?.material, input.answerStyle, interviewBrief?.instructions, input.standingSkills, userBio, input.modeNotes, input.realtimeInstruction].filter((s) => s?.trim()).join('\n\n'),
+      }));
+    }
+
     // What this prompt actually carries: the scopes of the evidence that
     // survived BOTH the privacy filter and the packing budget, plus the
     // transcript scope when a conversation summary rides along. This is the
@@ -739,6 +831,9 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
     // The name is profile data. It leaves only inside the one note that says which name is the user's.
     if (userName && composed.user.includes('. The user is "')) packedDataScopes.add('profile_history');
     if (codeRepos) packedDataScopes.add('profile_history');
+    if (preparedNotes) packedDataScopes.add('profile_history');
+    if (interviewBrief) packedDataScopes.add('profile_history');
+    if (attachedDocuments) packedDataScopes.add('reference_files');
     // Declared separately from `transcript`: an audit that asks "did screen
     // content leave the device this turn?" must not have to know that screen
     // text is smuggled inside the conversation summary.
@@ -969,7 +1064,8 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
       // block is the only thing that can settle that, and it was never carried
       // out of here. Empty string when the turn had no evidence, which is
       // itself the answer to "was there anything to be grounded in?".
-      evidenceBlock: composed.packed.evidenceBlock ?? '',
+      // With what the user attached: a validator must not call an answer taken from it unsupported.
+      evidenceBlock: [composed.packed.evidenceBlock, attachedDocuments].filter(Boolean).join('\n\n'),
       answerability: result.answerability,
       fallbackUsed: result.trace.fallbackUsed,
       // Post-filter: the count callers branch on must describe the evidence the

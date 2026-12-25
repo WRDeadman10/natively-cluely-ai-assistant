@@ -35,6 +35,8 @@ export interface DictationDeps {
     isMeetingActive: () => boolean;
     /** A speech provider is chosen (not 'none'). */
     hasProvider: () => boolean;
+    /** "Keep everything on this computer" is on and that provider is a cloud one. */
+    refusedOnDevice?: () => boolean;
     /** Opens the microphone; audio arrives on the sink until stop(). */
     startCapture: (sink: DictationAudioSink) => Promise<DictationCapture> | DictationCapture;
     /** A private instance of the user's provider for the live stream, or null to transcribe afterwards. */
@@ -100,6 +102,10 @@ export class DictationController {
         }
         if (!this.deps.hasProvider()) {
             this.notify('no-provider');
+            return;
+        }
+        if (this.deps.refusedOnDevice?.()) {
+            this.notify('on-device');
             return;
         }
         const gen = ++this.generation;

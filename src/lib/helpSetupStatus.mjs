@@ -52,6 +52,7 @@ const SPEECH_PROVIDERS = {
   soniox: { label: 'Soniox', key: 'hasSonioxKey' },
   qwen: { label: 'Qwen ASR', key: 'hasQwenAsrKey' },
   'local-whisper': { label: 'Local Models', onDevice: true },
+  'local-server': { label: 'Local speech server', onDevice: true },
 };
 
 /** Every credential that lets Active Model answer without anything else. */

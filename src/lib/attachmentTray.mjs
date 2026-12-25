@@ -42,6 +42,22 @@ export function withoutFormulaImages(tray) {
 }
 
 /**
+ * `tray` after a send took the images in `sent`. The send waits first (a
+ * capture in flight, a document still being read), and a screenshot taken in
+ * that time is not in it: it stays, for the next question. Formula images go,
+ * as before: they belong to a page capture, not to a question.
+ *
+ * @template {{ path: string; formulaCapture?: string }} T
+ * @param {T[]} tray
+ * @param {{ path: string }[]} sent
+ * @returns {T[]}
+ */
+export function withoutSent(tray, sent) {
+  const gone = new Set(sent.map((s) => s.path));
+  return tray.filter((s) => !s.formulaCapture && !gone.has(s.path));
+}
+
+/**
  * Whether an attached image should show the overlay. A capture taken here
  * does, so the user sees it land; one the phone asked for or sent is `quiet`,
  * because the phone is the screen in use and the overlay popping up on the

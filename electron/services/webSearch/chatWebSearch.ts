@@ -14,6 +14,8 @@
 // Pure apart from the provider passed in, so intent detection and the prompt
 // block are tested without the network.
 
+import { onDeviceOnly } from '../onDevice/policy';
+
 export type WebSearchIntent =
   | { kind: 'none' }
   | { kind: 'explicit' | 'current'; query: string };
@@ -171,6 +173,12 @@ export function buildWebSearchPromptBlock(
   return lines.join('\n').trimEnd();
 }
 
+/** Asked to search while "Keep everything on this computer" is on: nothing is searched, and the answer says so. */
+const ON_DEVICE_BLOCK = [
+  '## WEB SEARCH',
+  'The user asked for a web search, but "Keep everything on this computer" is on in Settings › General, so nothing was searched. Say so in one sentence, then answer from what you know and say it may be out of date.',
+].join('\n');
+
 /** How long a typed turn waits for search results before answering without them. */
 export const CHAT_WEB_SEARCH_TIMEOUT_MS = 8000;
 
@@ -191,6 +199,7 @@ export function startChatWebSearch(
   if (!opts.typed || opts.skill || typeof message !== 'string') return Promise.resolve('');
   const intent = detectWebSearchIntent(message, { allowCurrentFacts: !opts.meetingActive && !opts.callerScoped, now: opts.now });
   if (intent.kind === 'none' || !intent.query) return Promise.resolve('');
+  if (onDeviceOnly()) return Promise.resolve(intent.kind === 'explicit' ? ON_DEVICE_BLOCK : '');
 
   let provider: ChatSearchProvider | null = null;
   try {

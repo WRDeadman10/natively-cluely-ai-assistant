@@ -17,6 +17,7 @@ import { loadSecretJson, removeSecretFile, saveSecretJson } from '../calendar/pr
 import type { ConnectionErrorKind } from '../../../src/types/meetingOutputs';
 import type { GmailStatus } from '../../../src/types/connectors';
 import type { FetchLike } from './httpRequest';
+import { onDeviceOnly, ON_DEVICE_SEND_MESSAGE } from '../onDevice/policy';
 
 export const GMAIL_TOKEN_FILE = 'gmail_tokens.enc';
 export const GOOGLE_AUTH_URL = 'https://accounts.google.com/o/oauth2/v2/auth';
@@ -497,6 +498,8 @@ export class GmailService {
     }
 
     private async request(url: string, opts: { method: 'GET' | 'POST'; token: string; json?: unknown; timeoutMs: number; signal?: AbortSignal }): Promise<GoogleResponse> {
+        // Reading mail searches Google for the attendees' addresses, and sending is sending.
+        if (onDeviceOnly()) throw new GmailError('on_device', ON_DEVICE_SEND_MESSAGE);
         const timeout = AbortSignal.timeout(opts.timeoutMs);
         const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout;
         let res: Awaited<ReturnType<FetchLike>>;

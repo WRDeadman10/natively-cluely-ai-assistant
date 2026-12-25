@@ -373,7 +373,7 @@ describe('outputsIpc', () => {
     // added with the plain guard fails this test until it is gated or listed.
     const FREE = new Set([
         // Not connectors: export, share link, writing style, follow-up edits.
-        'outputs:export-pdf', 'outputs:share-link-get', 'outputs:share-link-create', 'outputs:share-link-revoke',
+        'outputs:export-pdf', 'outputs:export-transcript', 'outputs:share-link-get', 'outputs:share-link-create', 'outputs:share-link-revoke',
         'outputs:style-get', 'outputs:style-get-for-meeting', 'outputs:style-list', 'outputs:style-add', 'outputs:style-remove',
         'outputs:style-record-followup', 'outputs:style-refresh', 'outputs:followup-save', 'outputs:open-notion-page',
         // Status, and clearing what is there.

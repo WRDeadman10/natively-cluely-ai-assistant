@@ -17,6 +17,7 @@ import { readActiveCustomProvider } from '../llm/activeCustomProvider';
 import type { OpencodeGoAccess, OpencodeModelMeta } from '../llm/opencode/types';
 import { normalizeSttLanguageKey } from '../config/languages';
 import { resolveSttModel, type SttModelProvider } from '../audio/sttModelCatalog';
+import { isDefaultOpenAiSttBase } from '../audio/openaiSttBaseUrl';
 
 const CREDENTIALS_PATH = path.join(app.getPath('userData'), 'credentials.enc');
 // App-managed AES fallback, used ONLY when the OS keyring (safeStorage) is
@@ -256,7 +257,7 @@ export interface StoredCredentials {
     /** Voyage AI key, used for EMBEDDINGS (Voyage is embeddings-only here). */
     voyageApiKey?: string;
     // STT Provider settings
-    sttProvider?: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech';
+    sttProvider?: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'local-server' | 'apple-speech';
     nvidiaNimSttModel?: string;
     /** Model per provider where the model is only a value on the app's own
         endpoint (sttModelCatalog.ts). Absent = the provider's default. */
@@ -1153,7 +1154,10 @@ export class CredentialsManager {
         return this.credentials.customProviders || [];
     }
 
-    public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech' {
+    public getSttProvider(): 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'local-server' | 'apple-speech' {
+        // Source builds only: no speech provider was ever chosen and OPENAI_API_KEY
+        // is in the environment. Never persisted, and an explicit 'none' stays off.
+        if (!this.credentials.sttProvider && this.hasEnvOpenAiKey()) return 'openai';
         const provider = this.credentials.sttProvider || 'none';
         // Self-heal: if provider is 'none' but a Natively key exists, the user is in a
         // broken state (key cleared then re-entered via a path that skipped auto-promote,
@@ -1207,7 +1211,14 @@ export class CredentialsManager {
     }
 
     public getOpenAiSttApiKey(): string | undefined {
-        return this.credentials.openAiSttApiKey;
+        const stored = this.credentials.openAiSttApiKey;
+        if (stored) return stored;
+        // The environment key (source builds only, see storedOrEnv) counts only while
+        // OpenAI is the active speech provider: STT recovery treats any key returned
+        // here as a stand-in, which would upload audio for someone on local Whisper.
+        // It is also never sent to a custom endpoint.
+        if (this.getSttProvider() !== 'openai' || !isDefaultOpenAiSttBase(this.credentials.openAiSttBaseUrl)) return undefined;
+        return this.storedOrEnv(undefined, 'OPENAI_API_KEY');
     }
 
     public getOpenAiSttBaseUrl(): string | undefined {
@@ -1266,7 +1277,26 @@ export class CredentialsManager {
         // the same prompt (measured), and faster output streaming — the
         // Cluely-class interactive latency target. Full Flash / Pro remain
         // user-selectable for harder problems.
-        return this.credentials.defaultModel || 'gemini-3.1-flash-lite';
+        if (this.credentials.defaultModel) return this.credentials.defaultModel;
+        // Source builds only: with nothing chosen yet, an OpenAI key and no Gemini
+        // key (e.g. only OPENAI_API_KEY in the environment), the Gemini default
+        // has no provider and every answer fails with "No AI provider configured".
+        if (this.answersOnEnvOpenAi()) return 'gpt-5.4';
+        return 'gemini-3.1-flash-lite';
+    }
+
+    /**
+     * The only AI key is OPENAI_API_KEY from the environment. A key saved in
+     * Settings is left out: saving one picks, stores and broadcasts a default
+     * (refreshRuntimeDefaultIfUnavailable), which an implied default would skip.
+     */
+    private answersOnEnvOpenAi(): boolean {
+        return !this.credentials.openaiApiKey && !this.getGeminiApiKey() && this.hasEnvOpenAiKey();
+    }
+
+    /** Source builds only. With it, an unset model or speech provider means OpenAI, so a revert unsets them. */
+    private hasEnvOpenAiKey(): boolean {
+        return !!this.storedOrEnv(undefined, 'OPENAI_API_KEY');
     }
 
     /**
@@ -1672,6 +1702,25 @@ export class CredentialsManager {
         return { ...this.credentials };
     }
 
+    /**
+     * What trialPolicy.hasOwnAiKey must read: the stored credentials plus, in a
+     * source build, the AI keys that come from the environment (storedOrEnv).
+     * With the stored ones alone, someone answering on their own OPENAI_API_KEY
+     * looked key-less, so their first meeting started a free trial and moved
+     * their speech to Natively's servers. Never save or display this copy.
+     */
+    public getCredentialsForOwnKeyCheck(): StoredCredentials {
+        return {
+            ...this.credentials,
+            geminiApiKey: this.getGeminiApiKey(),
+            groqApiKey: this.getGroqApiKey(),
+            openaiApiKey: this.getOpenaiApiKey(),
+            claudeApiKey: this.getClaudeApiKey(),
+            deepseekApiKey: this.getDeepseekApiKey(),
+            nvidiaNimApiKey: this.getNvidiaNimApiKey(),
+        };
+    }
+
     // =========================================================================
     // Vision provider availability — used by the vision-first screen pipeline
     // =========================================================================
@@ -1903,7 +1952,7 @@ export class CredentialsManager {
         return persisted;
     }
 
-    public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'apple-speech'): boolean {
+    public setSttProvider(provider: 'none' | 'google' | 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim' | 'natively' | 'local-whisper' | 'local-server' | 'apple-speech'): boolean {
         if (this.refuseWriteWhileDegraded('set stt provider')) return false;
         this.credentials.sttProvider = provider;
         const persisted = this.saveCredentials();
@@ -2049,7 +2098,7 @@ export class CredentialsManager {
     public getStoredSttKeyForProvider(provider: 'groq' | 'openai' | 'deepgram' | 'elevenlabs' | 'azure' | 'ibmwatson' | 'soniox' | 'qwen' | 'nvidia_nim'): string | undefined {
         switch (provider) {
             case 'groq':       return this.credentials.groqSttApiKey;
-            case 'openai':     return this.credentials.openAiSttApiKey;
+            case 'openai':     return this.getOpenAiSttApiKey();
             case 'deepgram':   return this.credentials.deepgramApiKey;
             case 'elevenlabs': return this.credentials.elevenLabsApiKey;
             case 'azure':      return this.credentials.azureApiKey;
@@ -2163,14 +2212,14 @@ export class CredentialsManager {
         // first, not the fallbacks below.
         this.putBackPackSwitch(reason, changed);
         if (this.credentials.defaultModel === 'natively') {
-            this.credentials.defaultModel = 'gemini-3.1-flash-lite';
-            changed.defaultModel = this.credentials.defaultModel;
-            console.log(`[CredentialsManager] ${reason} — reset default model to Gemini Flash-Lite`);
+            this.credentials.defaultModel = this.answersOnEnvOpenAi() ? undefined : 'gemini-3.1-flash-lite';
+            changed.defaultModel = this.getDefaultModel();
+            console.log(`[CredentialsManager] ${reason} — reset default model to ${changed.defaultModel}`);
         }
         if (this.credentials.sttProvider === 'natively') {
-            this.credentials.sttProvider = 'none';
-            changed.sttProvider = 'none';
-            console.log(`[CredentialsManager] ${reason} — reset STT provider to none`);
+            this.credentials.sttProvider = this.hasEnvOpenAiKey() ? undefined : 'none';
+            changed.sttProvider = this.credentials.sttProvider ?? 'openai';
+            console.log(`[CredentialsManager] ${reason} — reset STT provider to ${changed.sttProvider}`);
         }
         // The reranker lives in SettingsManager, not in credentials, so this
         // reaches across. It has to: this same function is what runs when a key
@@ -2275,7 +2324,8 @@ export class CredentialsManager {
 
         if (trimmed) {
             // Auto-promote natively to default model unless user already chose a non-Gemini/Groq model
-            const current = this.credentials.defaultModel || '';
+            // An environment key's default (source builds, getDefaultModel) is the user's own AI.
+            const current = this.credentials.defaultModel || (this.answersOnEnvOpenAi() ? 'gpt-5.4' : '');
             // Only ids the APP itself ever auto-assigns count as auto-defaults
             // (code-review 2026-08-23): the prefix list had grown to include
             // 'openai/gpt-oss-' and 'groq/', which the auto paths NEVER set —
@@ -2304,7 +2354,11 @@ export class CredentialsManager {
             }
 
             // Auto-promote natively STT if still on 'none' or the default Google STT
-            if (!this.credentials.sttProvider || this.credentials.sttProvider === 'none' || this.credentials.sttProvider === 'google') {
+            // With OPENAI_API_KEY in the environment (source builds), unset means OpenAI
+            // speech and 'none' was the user's choice: neither is Natively's to take.
+            const ownSpeechChoice = (!this.credentials.sttProvider || this.credentials.sttProvider === 'none')
+                && this.hasEnvOpenAiKey();
+            if (!ownSpeechChoice && (!this.credentials.sttProvider || this.credentials.sttProvider === 'none' || this.credentials.sttProvider === 'google')) {
                 this.credentials.sttProvider = 'natively';
                 console.log('[CredentialsManager] Auto-set STT provider to natively');
             }

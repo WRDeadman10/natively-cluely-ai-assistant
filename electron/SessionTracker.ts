@@ -37,8 +37,10 @@ function isCannedFallbackPhrase(text: string): boolean {
  * things that "happened in the meeting". Optional so old stored segments and
  * un-migrated callers keep working — readers fall back to a documented
  * heuristic (see isMemoryEligibleSegment in intelligence/MeetingMemoryService).
+ * 'practice': a practice interview's questions and the user's answers to them
+ * (services/practice), spoken or typed. No meeting happened.
  */
-export type TranscriptOrigin = 'stt' | 'manual_chat' | 'assistant' | 'system_instruction' | 'test';
+export type TranscriptOrigin = 'stt' | 'manual_chat' | 'assistant' | 'system_instruction' | 'test' | 'practice';
 
 // Label, inside [..], of a line the user typed to the assistant in the rolling
 // context. Defined in its own module so the other formatter can share it.

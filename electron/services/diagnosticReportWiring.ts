@@ -19,6 +19,7 @@ import { getLogRedactionLevel } from '../utils/redactForLog';
 import { maskCredentials } from '../rag/providers/probeError';
 import { funnelTelemetry } from './FunnelTelemetry';
 import { resolveDebugLogPath } from '../utils/debugLogPath.mjs';
+import { onDeviceOnly } from './onDevice/policy';
 
 /** The end of the log only: a log can be tens of megabytes and the report keeps 400 lines. */
 const READ_BYTES = 256 * 1024;
@@ -100,6 +101,7 @@ export function previewCurrentDiagnosticReport(): Promise<{ preview: string }> {
 }
 
 export async function sendCurrentDiagnosticReport(): Promise<SendOutcome> {
+  if (onDeviceOnly()) return { ok: false, error: 'on_device' };
   try {
     return await reportSession().send();
   } catch {

@@ -145,6 +145,9 @@ export interface DirectAssistRequestInput {
    * the current turn's spoken text.
    */
   readonly meetingTranscript?: string;
+  /** Documents the user attached to this request, server-populated: one ready, escaped and sized section
+   *  (utils/overlayDocumentAttach). Part of what was asked, so it is never trimmed or dropped to fit. */
+  readonly attachedDocuments?: string;
   readonly imagePaths?: readonly string[];
   /** Explicit value is a fallback; a language stated in currentRequest wins. */
   readonly requestedLanguage?: string;
@@ -172,6 +175,7 @@ export interface DirectAssistRequest {
   readonly history: readonly DirectAssistNormalizedHistoryTurn[];
   readonly transcript: string;
   readonly meetingTranscript: string;
+  readonly attachedDocuments?: string;
   readonly imagePaths: readonly string[];
   readonly requestedLanguage: string | null;
   readonly requestedFormat: string | null;

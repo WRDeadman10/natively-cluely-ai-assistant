@@ -25,6 +25,8 @@ export function sttTailTimingFor(providerId: string, opts: { openAiCustomEndpoin
         return { idleMs: 8_000, timeoutMs: 45_000 };
     }
     if (providerId === 'local-whisper') return { idleMs: 30_000, timeoutMs: 120_000 };
+    // It says exactly when it has nothing left (LocalServerSTT.hasPendingWork), so quiet needs no long wait.
+    if (providerId === 'local-server') return { idleMs: 500, timeoutMs: 60_000 };
     if (providerId === 'apple-speech') return { idleMs: 3_000, timeoutMs: 20_000 };
     return { ...STREAMING_TAIL };
 }

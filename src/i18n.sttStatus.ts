@@ -84,6 +84,28 @@ const ROWS: Record<string, Row> = {
     'Natively no puede conectarse al servicio de transcripción. Revisa tu conexión a internet y permite Natively en tu firewall y antivirus.',
     'O Natively não consegue acessar o serviço de transcrição. Verifique sua conexão com a internet e permita o Natively no firewall e no antivírus.',
   ],
+  // The user's own speech server on this computer (2026-12-25).
+  'Your local speech server is not answering. Start it and transcription comes back by itself.': [
+    'Ваш локальный сервер распознавания речи не отвечает. Запустите его, и расшифровка возобновится сама.',
+    '您的本地语音服务器没有响应。启动它后，转录会自动恢复。',
+    'ローカルの音声サーバーが応答していません。起動すると、文字起こしは自動的に再開します。',
+    'Tu servidor de voz local no responde. Inícialo y la transcripción volverá sola.',
+    'Seu servidor de fala local não está respondendo. Inicie-o e a transcrição voltará sozinha.',
+  ],
+  'Your local speech server does not accept the request. Check its address and model name in Settings → Audio, and that it asks for no key.': [
+    'Ваш локальный сервер распознавания речи не принимает запрос. Проверьте его адрес и имя модели в «Настройки» → «Аудио», а также что он не требует ключ.',
+    '您的本地语音服务器不接受该请求。请在“设置”→“音频”中检查其地址和模型名称，并确认它不要求密钥。',
+    'ローカルの音声サーバーがリクエストを受け付けません。「設定」→「オーディオ」でアドレスとモデル名を確認し、サーバーがキーを求めない設定か確かめてください。',
+    'Tu servidor de voz local no acepta la solicitud. Revisa su dirección y el nombre del modelo en Ajustes → Audio, y que no pida una clave.',
+    'Seu servidor de fala local não aceita a solicitação. Verifique o endereço e o nome do modelo em Configurações → Áudio, e se ele não exige uma chave.',
+  ],
+  'Your local speech server is too slow or has a fault. Look at its own window. Natively keeps trying.': [
+    'Ваш локальный сервер распознавания речи работает слишком медленно или с ошибкой. Посмотрите в его окно. Natively продолжает попытки.',
+    '您的本地语音服务器太慢或出现故障。请查看它自己的窗口。Natively 会继续重试。',
+    'ローカルの音声サーバーが遅すぎるか、エラーが起きています。サーバーのウィンドウを確認してください。Natively は再試行を続けます。',
+    'Tu servidor de voz local es demasiado lento o tiene un fallo. Mira su propia ventana. Natively sigue intentándolo.',
+    'Seu servidor de fala local está lento demais ou com falha. Veja a janela dele. O Natively continua tentando.',
+  ],
   // An on-device model (issue #707): no key and no provider to check.
   'There is not enough free memory for the local model. Close other apps, or choose a smaller local model in Settings → Audio.': [
     'Для локальной модели не хватает свободной памяти. Закройте другие приложения или выберите модель поменьше в «Настройки» → «Аудио».',
@@ -136,6 +158,14 @@ const ROWS: Record<string, Row> = {
     'パックの期間が終了しました',
     'Tu paquete ha terminado',
     'Seu pacote terminou',
+  ],
+  // "Keep everything on this computer" refused a cloud speech provider.
+  'Everything stays on this computer, and your speech provider runs in the cloud. Choose Local Models in Settings → Audio, or turn the switch off in Settings → General.': [
+    'Всё остаётся на этом компьютере, а выбранный сервис распознавания речи работает в облаке. Выберите Local Models в «Настройки → Аудио» или выключите этот переключатель в «Настройки → Общие».',
+    '当前所有内容都保留在这台电脑上，而你的语音服务在云端运行。请在“设置 → 音频”中选择 Local Models，或在“设置 → 通用”中关闭该开关。',
+    'すべてをこのコンピューターに保つ設定ですが、選択中の音声サービスはクラウドで動作します。「設定 → オーディオ」で Local Models を選ぶか、「設定 → 一般」でこのスイッチをオフにしてください。',
+    'Todo se queda en este ordenador y tu proveedor de voz funciona en la nube. Elige Local Models en Ajustes → Audio, o desactiva el interruptor en Ajustes → General.',
+    'Tudo fica neste computador e o seu provedor de voz funciona na nuvem. Escolha Local Models em Configurações → Áudio, ou desligue a opção em Configurações → Geral.',
   ],
   'Natively transcription has stopped. Add hours or choose a plan in Plans & Billing.': [
     'Расшифровка Natively остановлена. Добавьте часы или выберите тариф в «Plans & Billing».',

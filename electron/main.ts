@@ -82,6 +82,11 @@ if (!app.isPackaged) {
 // can come from it in development.
 try { (require('./services/connectivityWiring') as typeof import('./services/connectivityWiring')).installApiFailureHook(); } catch { /* the app works without it */ }
 
+// "Keep everything on this computer" (services/onDevice): inert until the user
+// turns it on, then the last line that stops a connection to another computer.
+// After the hook above, so a refused request is not read as a connection problem.
+installOnDeviceNetworkGuard();
+
 // ============================================================================
 // FONTATIONS RENDERER-CRASH MITIGATION (2026-07-10) — user crash report on
 // macOS 27.0 (26A5378j), Electron 33.4.11 / Chromium 130.
@@ -1382,6 +1387,9 @@ import { loadNativeModule } from "./audio/nativeModuleLoader"
 import { pickActiveWindow, activeWindowCaptureArea } from "./activeWindowCapture"
 import { GoogleSTT } from "./audio/GoogleSTT"
 import { MissingKeySTT } from "./audio/MissingKeySTT"
+import { installOnDeviceNetworkGuard } from "./services/onDevice/network"
+import { refusedOutsideLink } from "./services/onDevice"
+import { onDeviceSpeechRefusal } from "./services/onDevice/speech"
 import { MicEchoGuard } from "./audio/micEchoGuard"
 import { RestSTT } from "./audio/RestSTT"
 import { DeepgramStreamingSTT } from "./audio/DeepgramStreamingSTT"
@@ -1390,9 +1398,10 @@ import { canDiarize, shouldDiarize, withVoiceEpoch } from "./audio/sttDiarizatio
 // Auto Answer lives in the private premium submodule; without it this is an inert stand-in
 // and Auto Answer is unavailable (electron/premium/autoAnswer.ts).
 import { loadAutoAnswerPremium, type AutoAnswerAccess, type AutoAnswerDecider, type AutoAnswerModelInstaller, type AutoAnswerSavingsLedger, type TrainingUploader } from "./premium/autoAnswer"
-import { currentWhisperGlossaryPrompt, nameTerms, setSttContextTerms, setSttDictionaryTerms } from "./audio/sttContextTerms"
+import { currentWhisperGlossaryPrompt, nameTerms, setSttContextTerms, setSttDictionaryTerms, setSttSessionTermsSource } from "./audio/sttContextTerms"
+import { getSessionTerms } from "./audio/sessionTerms"
 import { getUserDictionary } from "./audio/userDictionary"
-import { LOCAL_STT_PROVIDERS, SttGapRecoveryCoordinator, recoveredLineMayBeAnswered, type RecoveredSegment, type SttSource } from "./audio/sttGapRecovery"
+import { LATE_SPEECH_MS, LOCAL_STT_PROVIDERS, SttGapRecoveryCoordinator, recoveredLineMayBeAnswered, type RecoveredSegment, type SttSource } from "./audio/sttGapRecovery"
 import { SttFailover, failoverNotice, type FailoverCause, type FailoverStatus } from "./audio/sttFailover"
 import { waitForPendingWork } from "./audio/sttTailTiming"
 import { createMeetingAudio } from "./audio/meetingAudio"
@@ -1410,6 +1419,7 @@ import { NativelyProSTT } from "./audio/NativelyProSTT"
 import { sttCredentialSignature, hasStaleSttProvider } from "./audio/sttCredentialSignature"
 import { NvidiaNimStreamingSTT } from "./audio/NvidiaNimStreamingSTT"
 import { AppleSpeechSTT } from "./audio/AppleSpeechSTT"
+import { LocalServerSTT } from "./audio/LocalServerSTT"
 import { punctuationSourceFor } from "./llm/punctuationProvenance"
 import { configureVisionCapabilityStore } from "./llm/visionCapabilityStore"
 import { ThemeManager } from "./ThemeManager"
@@ -1419,7 +1429,7 @@ import { isSpokenSavedLine } from "./intelligence/savedTranscriptOrigin"
 import { buildSummaryTextForSearch } from "./rag/summaryTextForSearch"
 
 /** Unified type for all STT providers with optional extended capabilities */
-type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | QwenRealtimeSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT | NvidiaNimStreamingSTT | AppleSpeechSTT) & {
+type STTProvider = (GoogleSTT | RestSTT | DeepgramStreamingSTT | SonioxStreamingSTT | QwenRealtimeSTT | ElevenLabsStreamingSTT | OpenAIStreamingSTT | NativelyProSTT | NvidiaNimStreamingSTT | AppleSpeechSTT | LocalServerSTT) & {
   /** Local models return whether a trailing final is now in flight; cloud providers return void. */
   finalize?: () => void | boolean;
   setAudioChannelCount?: (count: number) => void;
@@ -1533,6 +1543,7 @@ import { configureAssistService, getAssistService } from './services/assist/Assi
 import { liveHelperDisplayKind, type LiveHelperAction } from './llm/liveHelpers'
 import { autoAnswerDraftsAhead, autoAnswerStartsAtVerdict } from './llm/draftAheadGuard'
 import { AutoAnswerModelAutoInstall, removedByUserNow } from './services/autoAnswerModelAutoInstall'
+import { HandsFreeAnswers } from './services/handsFreeAnswers'
 import { buildUserIdentity } from './services/assist/assistPeople'
 import { notesMayUseModel } from './services/assist/assistPrivacy'
 import { showLauncherForReminderDraft } from './services/assist/reminderDraftWindow'
@@ -4059,7 +4070,7 @@ export class AppState {
       text: seg.text,
       timestamp: seg.timestamp,
       final: true,
-      origin: 'stt',
+      origin: this.practice ? 'practice' : 'stt',
       marker: 'recovered',
       sttProvider: seg.transcriberId,
       punctuationSource: punctuationSourceFor(seg.transcriberId, true),
@@ -4545,6 +4556,21 @@ export class AppState {
     return this.currentUserName();
   }
 
+  /**
+   * At launch and meeting start, and after the dictionary, the accepted session
+   * words or the active brief changed (audio/sessionTerms.ts).
+   * Most recognisers read the list when they connect or send; the built-in
+   * Whisper was handed its prompt when it was built, so it is given the new one.
+   */
+  public refreshSpeechTerms(): void {
+    try {
+      setSttDictionaryTerms(getUserDictionary());
+      setSttSessionTermsSource(() => getSessionTerms().forSpeech());
+      const prompt = currentWhisperGlossaryPrompt();
+      for (const stt of [this.googleSTT, this.googleSTT_User]) (stt as any)?.setContext?.(prompt);
+    } catch (e) { console.warn('[Main] speech words not refreshed:', (e as Error)?.message); }
+  }
+
   private currentUserName(): string | null {
     try {
       const orchestrator = this.knowledgeOrchestrator ?? this.processingHelper?.getLLMHelper?.()?.getKnowledgeOrchestrator?.();
@@ -4661,6 +4687,7 @@ export class AppState {
   public onManualWhatToAnswer(): number {
     // What streams next is the manual answer, not the automatic one.
     this.autoAnswerUsage.stopAwaitingAnswer();
+    this.noteAnswerAskedFor();
     try { require('./services/FunnelTelemetry').funnelTelemetry.autoAnswerManualPress(this.isAutoAnswerActive(), { mode: this.autoAnswerModeLabel(), model: () => this.autoAnswerModelVariant() }); } catch { /* analytics never blocks an answer */ }
     return this.simpleAutoAnswer.onManualAnswerStarted({ answersHeardSpeech: true }) || 0;
   }
@@ -4690,6 +4717,41 @@ export class AppState {
 
   private cancelAutoAnswer(): void {
     this.simpleAutoAnswer.onMeetingStop();
+    this.handsFreeAnswers.reset();
+  }
+
+  // Builds without premium/ have no Auto Answer: this presses What to Answer
+  // when the other person finishes a question (services/handsFreeAnswers.ts).
+  private readonly handsFreeAnswers = new HandsFreeAnswers({
+    canPress: () => this.windowHelper.getCurrentWindowMode() === 'overlay'
+      && this.windowHelper.isVisible()
+      && this.intelligenceManager.canAutoAnswer()
+      && !this.directAssistStreaming?.(),
+    press: () => {
+      console.log('[HandsFree] question finished: asking for an answer');
+      this.sendToWindow(this.windowHelper.getOverlayWindow(), 'global-shortcut', { action: 'handsFreeAnswer' });
+    },
+  });
+  /** Direct Assist answers outside the engine, so canAutoAnswer cannot see them. Set by ipcHandlers. */
+  public directAssistStreaming: (() => boolean) | null = null;
+  /** An answer to what was heard so far was asked for: do not ask for it again. */
+  public noteAnswerAskedFor(): void {
+    this.handsFreeAnswers.pressed();
+  }
+
+  /** On by default, and only where Auto Answer is not part of the build. */
+  public getHandsFreeAnswers(): { available: boolean; enabled: boolean } {
+    const available = !this.isAutoAnswerAvailable();
+    return { available, enabled: available && SettingsManager.getInstance().get('handsFreeAnswers') !== false };
+  }
+
+  /** Returns whether the choice was saved. */
+  public setHandsFreeAnswers(enabled: boolean): boolean {
+    if (!this.getHandsFreeAnswers().available) return false;
+    if (!SettingsManager.getInstance().set('handsFreeAnswers', enabled)) return false;
+    if (!enabled) this.handsFreeAnswers.reset();
+    console.log(`[HandsFree] ${enabled ? 'on' : 'off'}`);
+    return true;
   }
 
   /** Stable id prefix so the renderer can replace the card in place and retract it by id. */
@@ -4729,6 +4791,172 @@ export class AppState {
     } catch { /* flag / setting read non-fatal: labels stay as they were */ }
   }
 
+  /**
+   * One line of the conversation, wherever it came from: a speech provider or
+   * its stand-in (createSTTProvider), or a practice interview (addPracticeLine).
+   */
+  private ingestSegment(
+    speaker: 'interviewer' | 'user',
+    segment: { text: string, isFinal: boolean, confidence: number, speakerId?: string, voiceEpoch?: number, ageMs?: number },
+    sttId: string,
+    origin: 'stt' | 'practice' = 'stt',
+  ): void {
+    const practice = this.practice;
+    // Words said a while ago (the user's own speech server is back, LocalServerSTT):
+    // they go in where they were said and start nothing by themselves. As live
+    // words, an old question was answered and an old "make it shorter" obeyed.
+    const late = segment.isFinal && (segment.ageMs ?? 0) > LATE_SPEECH_MS;
+    const saidAt = Date.now() - (late ? segment.ageMs! : 0);
+    // Mic voice ids carry the provider connection they came from: voice
+    // numbers restart on a reconnect (sttDiarization.withVoiceEpoch). The
+    // meeting-audio channel keeps the plain id its consumers read.
+    const speakerId = segment.speakerId && speaker === 'user'
+      ? withVoiceEpoch(segment.speakerId, segment.voiceEpoch)
+      : segment.speakerId;
+
+    if (this.isMeetingActive) this.meetingAutoStop.noteTranscript(speaker, segment.text, segment.isFinal);
+
+    // Speaker bleed (audio/micEchoGuard.ts, F-CTX-12): a mic final that
+    // repeats what the interviewer just said is their voice through the
+    // user's speakers, not the user. It stays out of the session ([ME]
+    // context, refinement follow-ups) and retrieval; the display still gets it.
+    if (speaker === 'interviewer') this._micEcho.noteInterviewer(segment.text, segment.isFinal, Date.now());
+    // A practice question is one line, read out for longer than the guard remembers.
+    const readAloud = practice?.speaking();
+    if (readAloud) this._micEcho.noteInterviewer(readAloud, true, Date.now());
+    const micEcho = speaker === 'user' && segment.isFinal && this._micEcho.isEcho(segment.text, Date.now());
+    if (micEcho) console.log(`[STT] mic final repeats the interviewer (${segment.text.length} chars): not counted as the user`);
+    // The practice takes the user's spoken answers, and says when it needs no more of them.
+    if (practice && origin === 'stt' && (micEcho || !practice.heard(segment.text, segment.isFinal))) return;
+
+    if (late && !micEcho) {
+      this.intelligenceManager.insertRecoveredTranscript({
+        speaker,
+        text: segment.text,
+        timestamp: saidAt,
+        final: true,
+        origin: practice ? 'practice' : origin,
+        marker: 'recovered',
+        sttProvider: sttId,
+        punctuationSource: punctuationSourceFor(sttId, true),
+      });
+    } else if (!micEcho) {
+      this.intelligenceManager.handleTranscript({
+        speaker: speaker,
+        ...(speakerId ? { speakerId } : {}),
+        text: segment.text,
+        timestamp: Date.now(),
+        final: segment.isFinal,
+        confidence: segment.confidence,
+        // Defect B (2026-08-01): this is the ONLY real spoken-audio seam —
+        // provenance 'stt' makes these segments memory-eligible; typed chat
+        // and assistant answers (other origins) are excluded from extraction.
+        // Nothing said in a practice is a record of a meeting.
+        origin: practice ? 'practice' : origin,
+        // WTA audit F9: provider identity + punctuation provenance, so
+        // downstream question scoring can treat a missing '?' as NEUTRAL
+        // when this provider never guaranteed punctuation.
+        sttProvider: sttId,
+        punctuationSource: punctuationSourceFor(sttId, segment.isFinal),
+      });
+    }
+
+    // Auto Answer (Settings > General, default OFF). Engine per the A/B
+    // switch: legacy = the PR #497 debounce on interviewer finals only;
+    // v3 = every segment, any speaker, the controller decides (V2 §24).
+    // Same gate: the raw STT stream, so a stoppage that judged the "wrong"
+    // words can be traced back to the segments that built it.
+    if (this.contentTraceEnabled()) {
+      console.log(`[STT:${speaker}${segment.isFinal ? '' : '~'}] ${segment.text}`);
+    }
+
+    // Not in a practice, which has its own "Show suggested answers".
+    if (!practice && this.isAutoAnswerActive()) {
+      try { this.trainingUploader().noteAutoAnswerRan(); } catch { /* never a blocker */ }
+      // Late words: the rule for lines recovered after an outage (insertRecoveredTranscript).
+      if (!late || recoveredLineMayBeAnswered({ source: speaker === 'interviewer' ? 'system' : 'mic', text: segment.text, endTimestamp: saidAt }, Date.now())) this.simpleAutoAnswer.ingest({
+        speaker,
+        text: segment.text,
+        timestamp: saidAt,
+        final: segment.isFinal,
+        confidence: segment.confidence,
+        origin: 'stt',
+        sttProvider: sttId,
+        punctuationSource: punctuationSourceFor(sttId, segment.isFinal),
+      } as any);
+    }
+
+    const handsFree = this.getHandsFreeAnswers();
+    if (this.isMeetingActive && !micEcho && !late && (practice ? handsFree.available && practice.showAnswers : handsFree.enabled)) {
+      this.handsFreeAnswers.hear(speaker, segment.text, segment.isFinal);
+    }
+
+    // Feed final transcript to JIT RAG indexer
+    if (segment.isFinal && this.ragManager && !micEcho) {
+      this.ragManager.feedLiveTranscript([{
+        speaker: speaker,
+        text: segment.text,
+        timestamp: saidAt
+      }]);
+    }
+
+    const payload = {
+      speaker: speaker,
+      ...(speakerId ? { speakerId } : {}),
+      text: segment.text,
+      timestamp: saidAt,
+      final: segment.isFinal,
+      confidence: segment.confidence
+    };
+    // Display-only send, partial-throttled (finals pass through immediately).
+    // The answer path above (handleTranscript / RAG feed) is unaffected.
+    this.sendThrottledTranscript(payload);
+
+    // Feed final recruiter (system audio) transcripts to the premium
+    // negotiation tracker. Issue #272: gate by active mode template so the
+    // tracker never accumulates negotiation state in modes where salary is
+    // out of scope (technical-interview, team-meet, lecture). Output gating
+    // in LLMHelper is the primary defense; gating at the source stops state
+    // from carrying over to any future read site. Fails open if ModesManager
+    // is unavailable.
+    if (segment.isFinal && speaker === 'interviewer' && !practice) {
+      let trackerFeedAllowed = true;
+      try {
+        const { ModesManager } = require('./services/ModesManager');
+        trackerFeedAllowed = ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed();
+      } catch (_err) {
+        // fail open — preserve existing behaviour for modes that need the tracker
+      }
+      if (trackerFeedAllowed) {
+        this.knowledgeOrchestrator?.feedInterviewerUtterance?.(segment.text);
+      }
+    }
+  }
+
+  /**
+   * The practice interview this meeting is (services/practice), or null for a
+   * real one. Set by the start (metadata.practice) and cleared once the
+   * meeting's last words are saved.
+   */
+  private practice: import('./services/practice/practiceSession').PracticeLink | null = null;
+  /** The last practice asked for, also while its start still waits (practiceMakesWay). */
+  private practiceAsked: import('./services/practice/practiceSession').PracticeLink | null = null;
+
+  /** A meeting that is not a practice: a call that begins during a practice is still offered. */
+  public isRealMeetingActive(): boolean {
+    return this.isMeetingActive && !this.practice;
+  }
+
+  public isPractising(link: import('./services/practice/practiceSession').PracticeLink): boolean {
+    return this.isMeetingActive && this.practice === link;
+  }
+
+  /** A question the practice asks, or an answer typed in it. */
+  public addPracticeLine(speaker: 'interviewer' | 'user', text: string): void {
+    if (!this.practice || !this.isMeetingActive) return;
+    this.ingestSegment(speaker, { text, isFinal: true, confidence: 1 }, 'practice', 'practice');
+  }
+
   private createSTTProvider(speaker: 'interviewer' | 'user'): STTProvider | null {
     const { CredentialsManager } = require('./services/CredentialsManager');
     const sttProvider = CredentialsManager.getInstance().getSttProvider();
@@ -4744,7 +4972,14 @@ export class AppState {
 
     let stt: STTProvider;
 
-    if (sttProvider === 'natively') {
+    // "Keep everything on this computer" with a cloud provider chosen: nothing is
+    // heard anywhere, and the overlay says why and what to choose. No other
+    // provider steps in (services/onDevice/speech.ts).
+    const onDeviceRefusal = onDeviceSpeechRefusal(sttProvider, CredentialsManager.getInstance().getOpenAiSttBaseUrl());
+    if (onDeviceRefusal) {
+      console.warn(`[Main] ${sttProvider} is a cloud provider and everything stays on this computer; transcription is off for ${speaker}`);
+      stt = new MissingKeySTT(sttProvider, onDeviceRefusal) as unknown as STTProvider;
+    } else if (sttProvider === 'natively') {
       const nativelyKey = CredentialsManager.getInstance().getNativelyApiKey();
       if (!nativelyKey) {
         // No key: nothing is transcribed and the overlay says which key is
@@ -4863,6 +5098,10 @@ export class AppState {
       }
     } else if (sttProvider === 'apple-speech') {
       stt = new AppleSpeechSTT();
+    } else if (sttProvider === 'local-server') {
+      const sm = SettingsManager.getInstance();
+      console.log(`[Main] Using LocalServerSTT for ${speaker}`);
+      stt = new LocalServerSTT({ url: sm.get('localSpeechServerUrl') ?? '', model: sm.get('localSpeechServerModel') ?? '' });
     } else if (sttProvider === 'local-whisper') {
       const { LocalWhisperSTT } = require('./audio/LocalWhisperSTT');
       const sm = SettingsManager.getInstance();
@@ -4946,7 +5185,7 @@ export class AppState {
 
     // Wire Transcript Events. One handler for the provider's segments and,
     // while it is down, its stand-in's (sttFailover.ts; `sttId` says whose).
-    const onSegment = (segment: { text: string, isFinal: boolean, confidence: number, speakerId?: string, voiceEpoch?: number }, sttId: string = effectiveSttId) => {
+    const onSegment = (segment: { text: string, isFinal: boolean, confidence: number, speakerId?: string, voiceEpoch?: number, ageMs?: number }, sttId: string = effectiveSttId) => {
       // Accept transcripts while a meeting is active OR while we're draining
       // trailing finals after Stop. `_isDraining` covers the ~250 ms grace
       // window between Stop click and STT socket close so the user's last
@@ -4954,110 +5193,12 @@ export class AppState {
       if (!this.isMeetingActive && !this._isDraining) {
         return;
       }
+      // In a practice the interviewer is Natively: whatever the computer plays is not a question.
+      if (this.practice && speaker === 'interviewer') return;
       if (segment.isFinal && segment.text?.trim()) this.meetingAudio.finalLine(gapSource);
-
-      // Mic voice ids carry the provider connection they came from: voice
-      // numbers restart on a reconnect (sttDiarization.withVoiceEpoch). The
-      // meeting-audio channel keeps the plain id its consumers read.
-      const speakerId = segment.speakerId && speaker === 'user'
-        ? withVoiceEpoch(segment.speakerId, segment.voiceEpoch)
-        : segment.speakerId;
-
-      if (this.isMeetingActive) this.meetingAutoStop.noteTranscript(speaker, segment.text, segment.isFinal);
       // Any text proves the connection works: closes an open outage (sttGapRecovery.ts).
       this.sttGap.onTranscript(gapSource, segment.text, segment.isFinal);
-
-      // Speaker bleed (audio/micEchoGuard.ts, F-CTX-12): a mic final that
-      // repeats what the interviewer just said is their voice through the
-      // user's speakers, not the user. It stays out of the session ([ME]
-      // context, refinement follow-ups) and retrieval; the display still gets it.
-      if (speaker === 'interviewer') this._micEcho.noteInterviewer(segment.text, segment.isFinal, Date.now());
-      const micEcho = speaker === 'user' && segment.isFinal && this._micEcho.isEcho(segment.text, Date.now());
-      if (micEcho) console.log(`[STT] mic final repeats the interviewer (${segment.text.length} chars): not counted as the user`);
-
-      if (!micEcho) {
-        this.intelligenceManager.handleTranscript({
-          speaker: speaker,
-          ...(speakerId ? { speakerId } : {}),
-          text: segment.text,
-          timestamp: Date.now(),
-          final: segment.isFinal,
-          confidence: segment.confidence,
-          // Defect B (2026-08-01): this is the ONLY real spoken-audio seam —
-          // provenance 'stt' makes these segments memory-eligible; typed chat
-          // and assistant answers (other origins) are excluded from extraction.
-          origin: 'stt',
-          // WTA audit F9: provider identity + punctuation provenance, so
-          // downstream question scoring can treat a missing '?' as NEUTRAL
-          // when this provider never guaranteed punctuation.
-          sttProvider: sttId,
-          punctuationSource: punctuationSourceFor(sttId, segment.isFinal),
-        });
-      }
-
-      // Auto Answer (Settings > General, default OFF). Engine per the A/B
-      // switch: legacy = the PR #497 debounce on interviewer finals only;
-      // v3 = every segment, any speaker, the controller decides (V2 §24).
-      // Same gate: the raw STT stream, so a stoppage that judged the "wrong"
-      // words can be traced back to the segments that built it.
-      if (this.contentTraceEnabled()) {
-        console.log(`[STT:${speaker}${segment.isFinal ? '' : '~'}] ${segment.text}`);
-      }
-
-      if (this.isAutoAnswerActive()) {
-        try { this.trainingUploader().noteAutoAnswerRan(); } catch { /* never a blocker */ }
-        this.simpleAutoAnswer.ingest({
-          speaker,
-          text: segment.text,
-          timestamp: Date.now(),
-          final: segment.isFinal,
-          confidence: segment.confidence,
-          origin: 'stt',
-          sttProvider: sttId,
-          punctuationSource: punctuationSourceFor(sttId, segment.isFinal),
-        } as any);
-      }
-
-      // Feed final transcript to JIT RAG indexer
-      if (segment.isFinal && this.ragManager && !micEcho) {
-        this.ragManager.feedLiveTranscript([{
-          speaker: speaker,
-          text: segment.text,
-          timestamp: Date.now()
-        }]);
-      }
-
-      const payload = {
-        speaker: speaker,
-        ...(speakerId ? { speakerId } : {}),
-        text: segment.text,
-        timestamp: Date.now(),
-        final: segment.isFinal,
-        confidence: segment.confidence
-      };
-      // Display-only send, partial-throttled (finals pass through immediately).
-      // The answer path above (handleTranscript / RAG feed) is unaffected.
-      this.sendThrottledTranscript(payload);
-
-      // Feed final recruiter (system audio) transcripts to the premium
-      // negotiation tracker. Issue #272: gate by active mode template so the
-      // tracker never accumulates negotiation state in modes where salary is
-      // out of scope (technical-interview, team-meet, lecture). Output gating
-      // in LLMHelper is the primary defense; gating at the source stops state
-      // from carrying over to any future read site. Fails open if ModesManager
-      // is unavailable.
-      if (segment.isFinal && speaker === 'interviewer') {
-        let trackerFeedAllowed = true;
-        try {
-          const { ModesManager } = require('./services/ModesManager');
-          trackerFeedAllowed = ModesManager.getInstance().isPremiumKnowledgeInterceptAllowed();
-        } catch (_err) {
-          // fail open — preserve existing behaviour for modes that need the tracker
-        }
-        if (trackerFeedAllowed) {
-          this.knowledgeOrchestrator?.feedInterviewerUtterance?.(segment.text);
-        }
-      }
+      this.ingestSegment(speaker, segment, sttId);
     };
 
     // Failover (audio/sttFailover.ts): while this provider is down past the
@@ -5262,7 +5403,9 @@ export class AppState {
 
       // Retryable: network drop, timeout, 5xx, 400, 429, WS drop. The audio
       // from here until text comes back is kept for recovery (sttGapRecovery.ts).
-      this.sttGap.onProviderError(gapSource);
+      // Not for a local provider chosen during a cloud meeting: it keeps its own
+      // audio, and a second transcription of it would write the same words twice.
+      if (!LOCAL_STT_PROVIDERS.has(effectiveSttId)) this.sttGap.onProviderError(gapSource);
       if (verdict.kind === 'retry') this.meetingAudio.sttRetry(gapSource, err, verdict.httpStatus);
       _consecutiveErrors++;
       const maxErrors = 5;
@@ -5369,6 +5512,18 @@ export class AppState {
           provider: sttProvider,
           channel: speaker,
         } as SttStatusPayload);
+      });
+    }
+
+    // The user's own speech server answered again. A stronger sign than a socket
+    // opening, so it also ends 'failed': nothing may be said for a while yet.
+    if (stt instanceof LocalServerSTT) {
+      stt.on('recovered', () => {
+        _consecutiveErrors = 0;
+        reconnectNotice.settle();
+        if (_lastState !== 'reconnecting' && _lastState !== 'failed') return;
+        _lastState = 'awaiting-audio';
+        this.sendSttStatus({ state: 'awaiting-audio', provider: sttProvider, channel: speaker });
       });
     }
 
@@ -6041,7 +6196,9 @@ export class AppState {
         // still read the real chunk.
         // Paused from the notepad, the same: silence (transcriptionPause.ts).
         const heard = this.transcriptionPause.gate(meetingMuteSync.gate(chunk));
-        this.audioLevelMeter.note('mic', this.transcriptionPause.isPaused() ? 0 : audioLevel(heard));
+        const loudness = this.transcriptionPause.isPaused() ? 0 : audioLevel(heard);
+        this.audioLevelMeter.note('mic', loudness);
+        this.practice?.sound(loudness);
         this.googleSTT_User?.write(heard);
         // Gap recovery's ring buffer (sttGapRecovery.ts): a copy, nothing waits.
         if (this.sttGap.isActive()) {
@@ -6091,7 +6248,9 @@ export class AppState {
       // identified for "permissions granted (then revoked), no transcription."
       const screenCapability = await resolveMacSystemAudioCapability('system audio pipeline setup');
 
-      if (screenCapability.effectiveDenied) {
+      if (this.practice) {
+        console.log('[Main] Practice interview: system audio is not captured.');
+      } else if (screenCapability.effectiveDenied) {
         const message = screenCapability.message ?? formatPermissionMessage('screen-recording-denied');
         console.warn('[Main] Screen Recording permission denied at pipeline setup. Tearing down any stale system audio capture; meeting will run mic-only.');
         this.sendSystemAudioPermissionDenied(message, screenCapability.titleKey ?? permissionTitleKey('screen-recording-denied'));
@@ -6312,6 +6471,7 @@ export class AppState {
       console.log('[Main] System resume — this meeting runs without audio (Ambient AI Chat), nothing to restart.');
       return;
     }
+    if (this.practice?.voice === false) return; // typed answers: nothing was captured
     console.log('[Main] System resume — restarting captures so CoreAudio/cpal handles are fresh.');
 
     // B7: reset ALL audio recovery state BEFORE recreating captures. State is
@@ -6401,7 +6561,9 @@ export class AppState {
     }
     try {
       const screenCapability = await resolveMacSystemAudioCapability('resume capture restart');
-      if (screenCapability.effectiveDenied) {
+      if (this.practice) {
+        console.log('[Main] Resume: a practice interview captures no system audio.');
+      } else if (screenCapability.effectiveDenied) {
         this.sendSystemAudioPermissionDenied(
           screenCapability.message ?? formatPermissionMessage('screen-recording-denied'),
           screenCapability.titleKey ?? permissionTitleKey('screen-recording-denied'),
@@ -6447,7 +6609,7 @@ export class AppState {
     if (!this.googleSTT) {
       try {
         this.googleSTT = this.createSTTProvider('interviewer');
-        this.googleSTT?.start();
+        if (!this.practice) this.googleSTT?.start();
       } catch (sttErr) {
         console.error('[Main] Resume: interviewer STT recreate failed:', sttErr);
         this.googleSTT = null;
@@ -6879,7 +7041,9 @@ export class AppState {
     }
 
     const screenCapability = await resolveMacSystemAudioCapability('audio reconfigure');
-    if (screenCapability.effectiveDenied) {
+    if (this.practice) {
+      console.log('[Main] Practice interview: system audio is not captured.');
+    } else if (screenCapability.effectiveDenied) {
       const message = screenCapability.message ?? formatPermissionMessage('screen-recording-denied');
       console.warn('[Main] Skipping SystemAudioCapture reconfigure — Screen Recording permission denied. Meeting will run mic-only.');
       this.sendSystemAudioPermissionDenied(message, screenCapability.titleKey ?? permissionTitleKey('screen-recording-denied'));
@@ -7137,6 +7301,10 @@ export class AppState {
       ]);
     }
 
+    // The user corrected their speech server's address or model during an outage:
+    // what it has not transcribed yet goes to the corrected one, and to no other provider.
+    const waiting = [this.googleSTT, this.googleSTT_User].map((s) => (s instanceof LocalServerSTT ? s.takeWaiting() : []));
+
     // Now safe to destroy STT instances — no more audio events incoming
     if (this.googleSTT) {
       this.googleSTT.stop();
@@ -7153,7 +7321,8 @@ export class AppState {
     // Outside a meeting, defer pipeline creation to startMeeting() so we never
     // eagerly construct a MicrophoneCapture (which calls build_input_stream on
     // macOS and immediately triggers the orange mic indicator even without .play()).
-    if (isRebuildMeeting()) {
+    // Nor in a practice with typed answers, which was promised the microphone stays off.
+    if (isRebuildMeeting() && this.practice?.voice !== false) {
       // No captures at all means this meeting never built them (Ambient AI
       // Chat on, or both failed to open). Build them on the devices the
       // meeting asked for: setupSystemAudioPipeline alone opens the system
@@ -7168,6 +7337,9 @@ export class AppState {
         );
       }
       await this.setupSystemAudioPipeline();
+      ([this.googleSTT, this.googleSTT_User] as Array<STTProvider | null>).forEach((s, i) => {
+        if (s instanceof LocalServerSTT && isRebuildMeeting()) s.keepWaiting(waiting[i]);
+      });
       if (isRebuildMeeting()) {
         // Per-channel isolated start (F-105); mic first for HAL ordering.
         this.startCaptureChannels('reconfigureSttProvider');
@@ -8480,7 +8652,8 @@ export class AppState {
       });
     }
     captureStarted = false;
-    try {
+    // A practice reads its questions aloud: hearing them back would ask each one twice.
+    if (!this.practice) try {
       this.systemAudioCapture?.start();
       captureStarted = true;
       this.googleSTT?.start();
@@ -8517,7 +8690,25 @@ export class AppState {
    * MeetingLifecycleQueue for why this wrapper is the only thing added.
    */
   public startMeeting(metadata?: any): Promise<void> {
+    this.practiceMakesWay(metadata);
     return this._meetingLifecycle.start(() => this.startMeetingTransition(metadata));
+  }
+
+  /**
+   * A practice never keeps a real meeting from starting: it ends here, saved
+   * with what was said, and the meeting starts behind it. Joined to the running
+   * practice instead, the start reported success and nothing was recorded.
+   * `record` is set by the first of these, so another start stops nothing.
+   */
+  private practiceMakesWay(metadata?: any): void {
+    const practice = this.practiceAsked;
+    if (typeof metadata?.practice?.heard === 'function') {
+      this.practiceAsked = metadata.practice;
+    } else if (practice && !practice.record) {
+      console.log('[Main] A meeting was started during a practice: the practice ends first.');
+      practice.ended();
+      this.endMeeting({ quiet: true }).catch((e) => console.error('[Main] practice not ended:', (e as Error)?.message));
+    }
   }
 
   /**
@@ -8546,6 +8737,8 @@ export class AppState {
       ? { inputDeviceId: metadata.audio.inputDeviceId, outputDeviceId: metadata.audio.outputDeviceId }
       : null;
     this.simpleAutoAnswer.onMeetingStart();
+    this.handsFreeAnswers.reset();
+    try { (require('./services/answerBank') as typeof import('./services/answerBank')).getAnswerBank().newMeeting(); } catch { /* the bank never blocks a meeting */ }
 
     // If a previous endMeeting() is still draining STT in the background, wait
     // for it to finish before we boot a new session — otherwise the BG teardown
@@ -8560,6 +8753,10 @@ export class AppState {
       }
       this._pendingTeardown = null;
     }
+    // Only a link made in this process: what a window sends has no functions.
+    this.practice = typeof metadata?.practice?.heard === 'function' ? metadata.practice : null;
+    // Typed answers only: no microphone, so nothing to ask permission for.
+    const typedPractice = this.practice?.voice === false;
 
     // Resume (2026-11-02, services/meeting/meetingResume.ts): this meeting
     // continues a saved one under its id. Read after the teardown above, so a
@@ -8595,11 +8792,11 @@ export class AppState {
     // 2026-12-17 (plan C3): permission_state for what changed since the last read
     // (read only, never a prompt). A refused microphone leaves no capture_failed,
     // so this is where it shows. In Ambient AI Chat nothing is asked: read now.
-    if (this._ambientChatEnabled) require('./services/telemetry/accountEvents').checkPermissions('meeting_start');
-    if (!this._ambientChatEnabled) {
+    if (this._ambientChatEnabled && !this.practice) require('./services/telemetry/accountEvents').checkPermissions('meeting_start');
+    if (!this._ambientChatEnabled && !typedPractice) {
       const micAllowed = await ensureMacMicrophoneAccess('meeting start');
       // After the prompt (macOS asks here the first time), before a refusal throws.
-      require('./services/telemetry/accountEvents').checkPermissions('meeting_start');
+      if (!this.practice) require('./services/telemetry/accountEvents').checkPermissions('meeting_start');
       if (!micAllowed) {
         const message = formatPermissionMessage('mic-denied');
         // Tag the thrown error so the renderer's start-meeting caller (still on
@@ -8611,6 +8808,7 @@ export class AppState {
         const err = new Error(message) as Error & { code?: string; channel?: string };
         err.code = 'mic-permission-denied';
         err.channel = 'mic';
+        this.practice = null;
         throw err;
       }
 
@@ -8621,7 +8819,8 @@ export class AppState {
       // (in initializeApp) so it never pops up mid-meeting here. We only act on
       // explicit 'denied' — in that case warn the user but let the meeting continue
       // with microphone-only transcription.
-      if (process.platform === 'darwin') {
+      // A practice hears only the microphone.
+      if (process.platform === 'darwin' && !this.practice) {
         const screenCapability = await resolveMacSystemAudioCapability('meeting start');
         console.log(`[Main] macOS screen recording permission status: ${screenCapability.status}; capturable=${screenCapability.capturable}; sources=${screenCapability.sourceCount}`);
         if (screenCapability.effectiveDenied) {
@@ -8664,6 +8863,8 @@ export class AppState {
     let startPlan = planMeetingStart(DEFAULT_MEETING_SURFACE, false);
     // A resumed meeting opens what it was taken on, whatever the switcher says now.
     try { startPlan = planMeetingStart(resumeBase ? resumeBase.surface : SettingsManager.getInstance().get('meetingSurface'), this.notesWindowHelper.wasLeftOpen()); } catch { /* the overlay, as always */ }
+    // The practice's questions and buttons are in the overlay.
+    if (this.practice) startPlan = planMeetingStart('overlay', false);
     // Kept for the launcher's "Meeting ongoing" (resumeMeetingSurface): a
     // switch in Settings mid-meeting does not move this meeting.
     this.meetingSurface = startPlan.overlayHidden ? 'notepad' : 'overlay';
@@ -8722,8 +8923,9 @@ export class AppState {
     try { this.packMeetingClock().meetingStarted(); } catch (e) { console.warn('[Main] pack clock not started:', (e as Error)?.message); }
     // The user's name as a transcription hint, before any STT connects (sttContextTerms.ts).
     try { setSttContextTerms(nameTerms(this.currentUserName())); } catch { /* a hint, never a blocker */ }
-    // The user's dictionary (Settings > Audio) beside it, for every provider with a vocabulary input.
-    try { setSttDictionaryTerms(getUserDictionary()); } catch { /* a hint, never a blocker */ }
+    // The user's dictionary (Settings > Audio) and the words accepted for the active interview brief
+    // beside it, for every provider with a vocabulary input, the ones built at launch included.
+    this.refreshSpeechTerms();
     // The transcript goes to disk as it grows, so a quit or crash mid-meeting
     // is recovered at the next launch (services/meeting/LiveMeetingJournal.ts).
     try { this.intelligenceManager.beginLiveMeeting(undefined, { surface: this.meetingSurface, resume: resumeBase }); } catch (e) { console.warn('[Main] live meeting journal unavailable:', (e as Error)?.message); }
@@ -8737,9 +8939,10 @@ export class AppState {
     this.transcriptionPause.setPaused(false);
     this.audioLevelMeter.reset();
     // Before any capture starts, and with the meeting's id set (beginLiveMeeting above).
-    this.meetingAudio.begin({ audioOff: this._ambientChatEnabled });
+    this.meetingAudio.begin({ audioOff: this._ambientChatEnabled || typedPractice });
     this.resourceUsage.meetingStarted();
-    this.meetingAutoStop.start({ ambientChat: this._ambientChatEnabled, undetectable: this.isUndetectable });
+    // A practice has no call to end, and stops itself when nobody is there (practiceSession.ABANDONED_MS).
+    this.meetingAutoStop.start({ ambientChat: this._ambientChatEnabled || !!this.practice, undetectable: this.isUndetectable });
     // A "meeting detected" offer still up (panel, notification, countdown) is answered.
     try { require('./services/meetingDetection/wireMeetingDetection').getMeetingOffers()?.clear('meeting started'); } catch { /* nothing offered */ }
     // A dictation still recording lets go of the microphone: the meeting owns it now.
@@ -8753,12 +8956,16 @@ export class AppState {
     } catch { /* recovery is extra; the meeting runs without it */ }
     // What it opened on, and whether the notepad is up from the start (a notepad
     // meeting, or the user left it open), for the notepad's demand (2026-11-01).
-    try { require('./services/FunnelTelemetry').funnelTelemetry.meetingStarted(this.intelligenceManager.getAnswerCount(), this.meetingSurface, startPlan.openNotes || this.notesWindowHelper.isVisible(), !!resumeBase); } catch { /* analytics never blocks a meeting */ }
+    // Not for a practice: it is no meeting, and nothing about it is reported.
+    if (!this.practice)
+      try { require('./services/FunnelTelemetry').funnelTelemetry.meetingStarted(this.intelligenceManager.getAnswerCount(), this.meetingSurface, startPlan.openNotes || this.notesWindowHelper.isVisible(), !!resumeBase); } catch { /* analytics never blocks a meeting */ }
     try { updateDiagnosticState({ meeting: true }); } catch { /* diagnostics never block a meeting */ }
     // No AI set up: the free trial starts by itself. Below the funnel line on
     // purpose, so `meeting_started.ai` still says what the meeting began with.
     // Fire and forget: the overlay is told when it starts or cannot.
-    try { this.autoStartTrialForMeeting?.(); } catch { /* a trial never blocks a meeting */ }
+    // Never for a practice: it would spend the device's one trial, and ask the
+    // server for it, on someone who only wanted to rehearse.
+    if (!this.practice) try { this.autoStartTrialForMeeting?.(); } catch { /* a trial never blocks a meeting */ }
     this.broadcastMeetingState()
     if (resumeBase) {
       // The saved meeting's title and calendar link: already linked, so no
@@ -8771,6 +8978,8 @@ export class AppState {
       });
     } else if (metadata) {
       this.intelligenceManager.setMeetingMetadata(metadata);
+    }
+    if (metadata && !resumeBase && !this.practice) {
       // Which calendar event this is (title, attendees, 1:1 speaker names,
       // follow-up recipients). Decides at once from the cached list; never
       // delays the start. See services/calendar/SessionCalendarLinker.ts.
@@ -8781,7 +8990,8 @@ export class AppState {
     }
     // Zoom / Teams read-only signals: who speaks, the meeting ID, mute, a shared screen.
     // A resume's metadata is the session's own (set above), not the start request.
-    this.startDesktopCallSpeakers(resumeBase ? null : (metadata ?? null), meetingGeneration);
+    // Not for a practice: a call window left open is not part of it.
+    if (!this.practice) this.startDesktopCallSpeakers(resumeBase ? null : (metadata ?? null), meetingGeneration);
     // Every meeting gets its own conversation history, whether or not a mode
     // is active (the dynamic-action session id below exists only WITH a mode,
     // and without one every meeting shared one history — 2026-09-24).
@@ -8815,7 +9025,7 @@ export class AppState {
     }
 
     // Phase 6 — meeting_start telemetry (no transcript / no PII).
-    try {
+    if (!this.practice) try {
       const { telemetryService } = require('./services/telemetry/TelemetryService');
       const { ModesManager } = require('./services/ModesManager');
       const am = ModesManager.getInstance().getActiveMode();
@@ -8842,7 +9052,8 @@ export class AppState {
     try {
       const llmHelper = this.processingHelper.getLLMHelper();
       if (llmHelper?.isUsingOllama?.()) {
-        llmHelper.prewarmPromptCache().catch((_e: any): void => {});
+        // Then its image encoder, so the first screenshot question is not the one that loads it.
+        llmHelper.prewarmPromptCache().then(() => llmHelper.warmImageEncoder()).catch((_e: any): void => {});
       }
     } catch { /* non-fatal — warmup must never block meeting start */ }
 
@@ -8887,6 +9098,11 @@ export class AppState {
 
       if (!isCurrentMeeting()) {
         console.warn('[Main] Meeting was cancelled before audio pipeline could start — aborting init.');
+        return;
+      }
+      if (typedPractice) {
+        // No microphone and no speech provider: the lines are typed.
+        try { this.ragManager?.startLiveIndexing('live-meeting-current'); } catch (e) { console.warn('[Main] live indexing not started:', (e as Error)?.message); }
         return;
       }
       try {
@@ -9199,6 +9415,8 @@ export class AppState {
     this.setMeetingWithoutAudio(false);
 
     this.cancelAutoAnswer();
+    // Ends the practice and leaves its feedback in the metadata the save reads.
+    try { this.practice?.ended(); } catch (e) { console.warn('[Main] practice not closed:', (e as Error)?.message); }
     this.autoAnswerUsage.meetingEnded();
     this.meetingAutoStop.end();
     try { require('./services/FunnelTelemetry').funnelTelemetry.meetingEnded(this.intelligenceManager.getAnswerCount()); } catch { /* analytics never blocks a meeting */ }
@@ -9210,7 +9428,7 @@ export class AppState {
 
     // Phase 6 — meeting_stop telemetry. Emit BEFORE any teardown so a crash
     // in stop logic still records the stop event.
-    try {
+    if (!this.practice) try {
       const { telemetryService } = require('./services/telemetry/TelemetryService');
       const { ModesManager } = require('./services/ModesManager');
       const am = ModesManager.getInstance().getActiveMode();
@@ -9523,6 +9741,7 @@ export class AppState {
         // stopMeeting does this; here for a teardown that failed before it.
         try { require('./services/telemetry/TelemetryService').telemetryService.setMeetingId(null); } catch { /* diagnostics only */ }
         this._isDraining = false;
+        this.practice = null; // a next start waits for this teardown, so it is never its own
         this.clearTranscriptThrottle();
       }
     })();
@@ -9942,6 +10161,7 @@ export class AppState {
       // mic pick here began recording a meeting the user chose to keep
       // unrecorded. The renderer has saved the choice for the next meeting,
       // as outside one.
+      if (this.practice?.voice === false) return false; // typed answers: the microphone stays off
       if (this._meetingWithoutAudio) {
         console.log('[Main] Meeting mic switch skipped: this meeting runs without audio (Ambient AI Chat).');
         return false;
@@ -12354,6 +12574,8 @@ async function initializeApp() {
 
     function sendLinkOutside(url: string, what: 'window.open' | 'navigation'): void {
       if (shouldOpenExternally(url)) {
+        // A link that carries text (a prefilled search in an answer) is a way out too.
+        if (refusedOutsideLink(url)) return;
         // Through the funnel service, so a checkout link opened this way leaves
         // tagged and counted exactly like one sent through 'open-external'.
         // Every other link is opened unchanged; if the service cannot be
@@ -13333,7 +13555,7 @@ if (process.env.THINKING_MATRIX === '1') {
     platform: process.platform,
     native: loadNativeModule(),
     self: { pid: process.pid, execPath: process.execPath },
-    isMeetingActive: () => appState.getIsMeetingActive(),
+    isMeetingActive: () => appState.isRealMeetingActive(),
     promptsBlocked: () => nativePromptsBlocked(() => appState.getUndetectable()) || appState.getDisguise() !== 'none',
     events: () => {
       try {
@@ -13639,7 +13861,7 @@ if (process.env.THINKING_MATRIX === '1') {
     // scheduled, since either can change during the wait.
     calMgr.setNotificationSuppressor(
       () => nativePromptsBlocked(() => appState.getUndetectable()) || appState.getDisguise() !== 'none',
-      () => appState.getIsMeetingActive(),
+      () => appState.isRealMeetingActive(),
     );
     calMgr.init();
     // Re-fetched every few minutes by main itself (none while Undetectable:

@@ -1,6 +1,7 @@
 import type { DirectAssistErrorCode, DirectAssistErrorPayload, DirectAssistFailureInfo } from './types';
 import { redactSecretsOnly } from '../utils/redactForLog';
 import { isGeminiStreamCut } from '../llm/geminiStreamCut';
+import { localNoticeFrom } from '../llm/localAnswerNotice';
 
 export class DirectAssistError extends Error {
   public readonly code: DirectAssistErrorCode;
@@ -63,6 +64,10 @@ export function normalizeDirectAssistError(error: unknown): DirectAssistError {
   if (wrapped && wrapped !== error) return normalizeDirectAssistError(wrapped);
 
   const candidate = error as any;
+  // About this computer: Ollama is down, the model is missing, or the on-device
+  // switch refused. The sentence is ours and says what to do (localAnswerNotice.ts).
+  const local = localNoticeFrom(candidate);
+  if (local) return new DirectAssistError('PROVIDER_ERROR', local, true);
   if (candidate?.name === 'AntigravityError') {
     if (candidate.code === 'cancelled') return new DirectAssistError('CANCELLED', 'The request was cancelled.');
     if (candidate.code === 'auth_required' || candidate.code === 'auth_revoked') {
@@ -352,7 +357,7 @@ export function describeDirectAssistFailure(
     ? String(candidate.message ?? '')
     : candidate.name === 'AntigravityError'
       ? normalizeDirectAssistError(error).message
-      : undefined;
+      : localNoticeFrom(candidate) ?? undefined;
   if (ownSentence !== undefined && !isCannedSentence(ownSentence)) {
     return Object.freeze({ detail: ownSentence });
   }

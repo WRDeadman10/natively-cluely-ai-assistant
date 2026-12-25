@@ -7,6 +7,10 @@
  * Auto Answer's judge needs it spelled right to tell an ask to the USER from
  * one to someone else.
  *
+ * Last come the words the user accepted from the interview brief and the answer
+ * bank (2026-12-25, sessionTerms.ts), read through a function: they follow the
+ * active brief and the privacy setting without being told.
+ *
  * Set by main at meeting start (and the dictionary again whenever the user
  * edits it), read by each provider when it builds its connect frame, so a
  * reconnect mid-meeting carries the same terms:
@@ -17,8 +21,9 @@
  *   Google           speechContexts phrases
  *   Whisper-style    a "Glossary: …" prompt (Groq / OpenAI REST, OpenAI
  *                    gpt-4o-transcribe realtime, local Whisper), only when the
- *                    dictionary has entries: the name alone stays out of
- *                    prompts, which Whisper can echo on silence
+ *                    dictionary or the accepted words have entries: the name
+ *                    alone stays out of prompts, which Whisper can echo on
+ *                    silence
  * Providers with no hint input (ElevenLabs realtime, NIM, Azure, IBM, Apple
  * Speech) ignore it.
  *
@@ -27,7 +32,7 @@
  * their meeting audio to.
  */
 
-/** Name terms plus dictionary terms, in that order. */
+/** Name terms, dictionary terms, then session terms, in that order. */
 const MAX_TERMS = 100;
 const MAX_TERM_CHARS = 40;
 /** Letters (any script), digits, spaces and the punctuation names and product
@@ -47,6 +52,8 @@ const WHISPER_PROMPT_MAX_CHARS = 600;
 const SLOT = Symbol.for('natively.sttContextTerms');
 const DICT_SLOT = Symbol.for('natively.sttDictionaryTerms');
 const store = globalThis as unknown as Record<symbol, string[] | undefined>;
+const SESSION_SLOT = Symbol.for('natively.sttSessionTermsSource');
+type SessionSlot = { [SESSION_SLOT]?: (() => readonly string[]) | null };
 
 export function sanitizeSttTerms(input: readonly unknown[] | null | undefined, max: number = MAX_TERMS): string[] {
     const out: string[] = [];
@@ -82,14 +89,31 @@ export function setSttDictionaryTerms(terms: readonly unknown[] | null | undefin
     store[DICT_SLOT] = sanitizeSttTerms(terms);
 }
 
-/** Only the dictionary part: decides whether a Whisper-style prompt is sent at all. */
+/** Only the dictionary part: one of the two that make a Whisper-style prompt worth sending. */
 export function getSttDictionaryTerms(): string[] {
     return [...(store[DICT_SLOT] ?? [])];
 }
 
-/** Every term, the name first so a provider that keeps only the first few keeps it. */
+/** Where the accepted session terms come from (main, at launch and meeting start). */
+export function setSttSessionTermsSource(source: (() => readonly string[]) | null): void {
+    (globalThis as SessionSlot)[SESSION_SLOT] = source;
+}
+
+/** The accepted session terms now. A source that fails gives none: a hint never stops a connect. */
+export function getSttSessionTerms(): string[] {
+    try {
+        return sanitizeSttTerms((globalThis as SessionSlot)[SESSION_SLOT]?.());
+    } catch {
+        return [];
+    }
+}
+
+/**
+ * Every term, the name first so a provider that keeps only the first few keeps
+ * it, and the session terms last so the cap never costs the user a word of their own.
+ */
 export function getSttContextTerms(): string[] {
-    return sanitizeSttTerms([...(store[SLOT] ?? []), ...(store[DICT_SLOT] ?? [])]);
+    return sanitizeSttTerms([...(store[SLOT] ?? []), ...(store[DICT_SLOT] ?? []), ...getSttSessionTerms()]);
 }
 
 // ── Per-provider shapes ──────────────────────────────────────────────────
@@ -124,9 +148,9 @@ export function whisperGlossaryPrompt(terms: readonly string[], maxChars: number
     return body ? `Glossary: ${body}.` : '';
 }
 
-/** The prompt to send now: the glossary when the user has a dictionary, else nothing. */
+/** The prompt to send now: the glossary when either list has words, else nothing. */
 export function currentWhisperGlossaryPrompt(): string {
-    return getSttDictionaryTerms().length ? whisperGlossaryPrompt(getSttContextTerms()) : '';
+    return getSttDictionaryTerms().length || getSttSessionTerms().length ? whisperGlossaryPrompt(getSttContextTerms()) : '';
 }
 
 /**

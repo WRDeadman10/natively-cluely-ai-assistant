@@ -1,8 +1,10 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { CornerDownLeft, SpellCheck, X } from 'lucide-react';
+import { CornerDownLeft, Plus, SpellCheck, X } from 'lucide-react';
 import { useT } from '../../i18n';
 import { isListPaste, mergeEntries, pasteIntoDraft } from '../../lib/dictionaryField.mjs';
+import { speechWordsGoTo, wordListIsPrompt, wordListUse } from '../../lib/speechWordList.mjs';
+import type { SessionTermsState } from '../../types/sessionTerms';
 import {
     Collapse,
     EASE_SMOOTH_OUT,
@@ -11,6 +13,7 @@ import {
     SettingsMotionReady,
     SettingsRow,
     useMotionReadyAfter,
+    useSettingsTones,
 } from './SettingsRow';
 
 // Settings > Audio: the user's dictionary (electron/audio/userDictionary.ts).
@@ -23,8 +26,14 @@ import {
 
 const MAX_TERMS = 100;
 
-/** Providers that take a word list (electron/audio/sttContextTerms.ts). */
-const USES_LIST = new Set(['natively', 'deepgram', 'soniox', 'google', 'groq', 'openai', 'local-whisper']);
+/** What the card says about the words, by who does the listening (lib/speechWordList.mjs). */
+function listDescription(provider: string, use: 'all' | 'some' | 'none'): { key: string; text: string } {
+    if (use === 'all') return { key: 'uses', text: 'Names and words the transcript should spell right: people, companies, products.' };
+    if (use === 'some') return { key: 'some', text: 'Only one of your two speech models uses these words. Whisper and Distil-Whisper do; Moonshine, Parakeet, Nemotron and Cohere do not.' };
+    if (provider === 'local-whisper') return { key: 'local-unused', text: "The speech model you chose doesn't use these words. Whisper and Distil-Whisper do. Words you add are kept for them." };
+    if (provider === 'openai') return { key: 'live-unused', text: "GPT Live Transcribe doesn't take a word list. OpenAI's GPT-4o models do. Words you add are kept for them." };
+    return { key: 'unused', text: "Your current speech provider doesn't take a word list. Words you add are kept for one that does." };
+}
 
 // A pill comes and goes with SettingsRow's "control" move: 250ms in from 0.96,
 // 150ms out. No `layout`: layout projection broke scrolling in this scroller.
@@ -36,7 +45,158 @@ const ARMED_STYLE: React.CSSProperties = {
     borderColor: 'color-mix(in srgb, var(--accent-primary) 45%, transparent)',
 };
 
-export const SpeechDictionarySettings: React.FC<{ sttProvider: string }> = ({ sttProvider }) => {
+const SOURCES = { brief: 'From your interview brief', bank: 'From your answer bank' } as const;
+
+const CHOICE_ERRORS: Record<string, string> = {
+    brief_changed: 'The active interview brief changed. These are the words for the new one.',
+    list_full: 'You have accepted as many words as the list holds. Remove some first.',
+    not_saved: "That change wasn't saved. Try again.",
+    unavailable: "The suggestions couldn't be loaded. Close Settings and open it again.",
+};
+
+/**
+ * Words found in the active interview brief and the answer bank
+ * (electron/audio/sessionTerms.ts). Nothing is used until it is accepted here,
+ * and the accepted ones belong to that brief, apart from the user's own list.
+ * `revision` goes up when the dictionary above was saved: a word that is on it
+ * is no longer offered.
+ */
+const SuggestedWords: React.FC<{ provider: string; use: 'all' | 'some' | 'none'; revision: number }> = ({ provider, use, revision }) => {
+    const t = useT();
+    const { danger } = useSettingsTones().text;
+    const [state, setState] = useState<SessionTermsState | null>(null);
+    const [error, setError] = useState<string | null>(null);
+    const [busy, setBusy] = useState(false);
+    const boxRef = useRef<HTMLDivElement>(null);
+    /** The newest call: an older answer never replaces a newer one. */
+    const latest = useRef(0);
+
+    const ask = async (call: () => Promise<SessionTermsState> | undefined): Promise<void> => {
+        const seq = ++latest.current;
+        const res = await Promise.resolve(call()).catch(() => undefined);
+        if (seq !== latest.current) return;
+        // "unavailable" carries no words: what was on screen stays.
+        if (res && res.error !== 'unavailable') setState(res);
+        setError(res?.success ? null : res?.error ?? 'unavailable');
+        setBusy(false);
+    };
+
+    useEffect(() => {
+        void ask(() => window.electronAPI?.sessionTermsGet?.());
+        return () => { latest.current++; };
+    }, [provider, revision]);
+
+    const choose = (action: 'sessionTermsAccept' | 'sessionTermsDismiss', words: string[]) => {
+        if (!state || busy) return;
+        setBusy(true);
+        // The button goes with its word; the keyboard stays in this list.
+        boxRef.current?.focus({ preventScroll: true });
+        void ask(() => window.electronAPI?.[action]?.(state.key, words));
+    };
+    const restore = () => {
+        if (!state || busy) return;
+        setBusy(true);
+        void ask(() => window.electronAPI?.sessionTermsRestore?.(state.key));
+    };
+
+    if (!state) return error ? <p role="alert" className={`pb-4 text-xs ${danger}`}>{t(CHOICE_ERRORS[error] ?? CHOICE_ERRORS.unavailable)}</p> : null;
+
+    const cloud = use === 'none' ? null : speechWordsGoTo(provider);
+    const cut = use !== 'none' && wordListIsPrompt(provider) && state.listed > state.fitPrompt;
+    const link = 'text-xs font-medium text-text-secondary hover:text-text-primary transition-colors disabled:opacity-50';
+    const chip = 'inline-flex items-center max-w-full h-7 rounded-lg border border-border-subtle text-xs text-text-primary';
+    const small = 'shrink-0 w-6 h-full grid place-items-center text-text-tertiary hover:text-text-primary transition-colors';
+
+    return (
+        <div ref={boxRef} tabIndex={-1} aria-busy={busy} className="pb-4 space-y-3 outline-none">
+            {state.accepted.length > 0 && (
+                <div>
+                    <h5 className="text-xs font-medium text-text-primary">
+                        {state.briefLabel ? `${t('Added for')} ${state.briefLabel}` : t('Added from your answer bank')}
+                    </h5>
+                    <ul className="mt-1.5 flex flex-wrap gap-1 max-h-32 overflow-y-auto">
+                        {state.accepted.map((term) => (
+                            <li key={term} className={`${chip} pl-2.5 bg-bg-item-surface`}>
+                                <span className="truncate">{term}</span>
+                                <button type="button" onClick={() => choose('sessionTermsDismiss', [term])} aria-label={`${t('Remove')} ${term}`} title={t('Remove')} className={small}>
+                                    <X size={12} strokeWidth={2} />
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                </div>
+            )}
+
+            <div>
+                <div className="flex items-center justify-between gap-3">
+                    <h5 className="text-xs font-medium text-text-primary">{t('Suggested words')}</h5>
+                    <div className="flex items-center gap-3">
+                        {state.dismissed > 0 && (
+                            <button type="button" className={link} disabled={busy} onClick={restore}>{t('Show removed words')}</button>
+                        )}
+                        {state.suggestions.length > 1 && (
+                            <button type="button" className={link} disabled={busy} onClick={() => choose('sessionTermsAccept', state.suggestions.map((s) => s.term))}>
+                                {t('Add these {count}').replace('{count}', String(state.suggestions.length))}
+                            </button>
+                        )}
+                    </div>
+                </div>
+                <p className="mt-0.5 text-xs text-text-secondary">
+                    {!state.hasMaterial
+                        ? t('Fill in an interview brief or your answer bank in Settings, Interview, and names and terms from them show up here.')
+                        : !state.suggestions.length && !(cloud && !state.cloudAllowed && state.accepted.length)
+                            ? t('No more words to suggest from your interview brief and answer bank.')
+                            : !cloud
+                                ? t('Found in your interview brief and answer bank. Only the words you add are used.')
+                                : state.cloudAllowed
+                                    ? t('Found in your interview brief and answer bank. The words you add are sent to {provider}, your speech provider.').replace('{provider}', cloud)
+                                    : t('Your privacy settings keep your profile from cloud providers, so words you add here are not sent to {provider}. Your own list above still is.').replace('{provider}', cloud)}
+                </p>
+                {state.suggestions.length > 0 && (
+                    <ul className="mt-1.5 flex flex-wrap gap-1 max-h-40 overflow-y-auto">
+                        {state.suggestions.map(({ term, source }) => (
+                            <li key={term} className={`${chip} border-dashed`}>
+                                <button
+                                    type="button"
+                                    onClick={() => choose('sessionTermsAccept', [term])}
+                                    aria-label={`${t('Add')} ${term}`}
+                                    title={t(SOURCES[source])}
+                                    className="min-w-0 h-full pl-2 pr-1 flex items-center gap-1 rounded-l-lg hover:bg-bg-elevated transition-colors"
+                                >
+                                    <Plus size={12} className="shrink-0 text-text-tertiary" aria-hidden="true" />
+                                    <span className="truncate">{term}</span>
+                                </button>
+                                <button type="button" onClick={() => choose('sessionTermsDismiss', [term])} aria-label={`${t("Don't suggest")} ${term}`} title={t("Don't suggest")} className={small}>
+                                    <X size={12} strokeWidth={2} />
+                                </button>
+                            </li>
+                        ))}
+                    </ul>
+                )}
+                {state.more > 0 && (
+                    <p className="mt-1.5 text-xs text-text-tertiary">{t('{count} more after these.').replace('{count}', String(state.more))}</p>
+                )}
+            </div>
+
+            {state.accepted.length > 0 && state.listed >= MAX_TERMS ? (
+                <p className="text-xs text-text-secondary">{t('All your words together fill the list of {max}. Your own come first, so some added here may be left out.').replace('{max}', String(MAX_TERMS))}</p>
+            ) : cut && (
+                <p className="text-xs text-text-secondary">
+                    {t('This speech model reads only the first {fit} of your {all} words. Your own come first.').replace('{fit}', String(state.fitPrompt)).replace('{all}', String(state.listed))}
+                </p>
+            )}
+            <div role="alert">
+                {error && <p className={`text-xs ${danger}`}>{t(CHOICE_ERRORS[error] ?? CHOICE_ERRORS.not_saved)}</p>}
+            </div>
+        </div>
+    );
+};
+
+export const SpeechDictionarySettings: React.FC<{
+    sttProvider: string;
+    /** The models doing the listening, where the provider has a choice; empty while not known. */
+    sttModelIds?: readonly string[];
+}> = ({ sttProvider, sttModelIds }) => {
     const t = useT();
     const reduce = !!useReducedMotion();
     const [terms, setTerms] = useState<string[]>([]);
@@ -45,6 +205,8 @@ export const SpeechDictionarySettings: React.FC<{ sttProvider: string }> = ({ st
     /** How many entries the last add could not fit under the cap; they stay in the field. */
     const [overflow, setOverflow] = useState(0);
     const [loaded, setLoaded] = useState(false);
+    /** Saves that held: the suggestions below leave out what is on the list. */
+    const [revision, setRevision] = useState(0);
     const ready = useMotionReadyAfter(loaded);
     const saving = useRef(Promise.resolve());
     /** The list the main process last confirmed: what a failed save falls back to. */
@@ -88,6 +250,7 @@ export const SpeechDictionarySettings: React.FC<{ sttProvider: string }> = ({ st
             if (seq !== latestSave.current) return;
             if (saved) {
                 setTerms(saved);
+                setRevision((n) => n + 1);
             } else {
                 setTerms(confirmed.current);
                 setNotSaved(true);
@@ -157,7 +320,8 @@ export const SpeechDictionarySettings: React.FC<{ sttProvider: string }> = ({ st
     };
 
     const full = terms.length >= MAX_TERMS;
-    const usesList = USES_LIST.has(sttProvider);
+    const use = wordListUse(sttProvider, sttModelIds);
+    const description = listDescription(sttProvider, use);
     const typing = draft.trim().length > 0 && !full;
 
     return (
@@ -166,10 +330,8 @@ export const SpeechDictionarySettings: React.FC<{ sttProvider: string }> = ({ st
                 <SettingsRow
                     icon={<SpellCheck size={20} />}
                     title={t('Dictionary')}
-                    description={usesList
-                        ? t('Names and words the transcript should spell right: people, companies, products.')
-                        : t("Your current speech provider doesn't take a word list. Words you add are kept for one that does.")}
-                    descriptionKey={usesList ? 'uses' : 'unused'}
+                    description={t(description.text)}
+                    descriptionKey={description.key}
                 >
                     <div className="pb-4">
                         {/* One field holds the words and the text being typed, so the list
@@ -263,6 +425,7 @@ export const SpeechDictionarySettings: React.FC<{ sttProvider: string }> = ({ st
                             <p className="pt-2 text-xs text-text-secondary">{t("That change wasn't saved. Try again.")}</p>
                         </Collapse>
                     </div>
+                    <SuggestedWords provider={sttProvider} use={use} revision={revision} />
                 </SettingsRow>
             </div>
         </SettingsMotionReady.Provider>

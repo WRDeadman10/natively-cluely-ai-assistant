@@ -19,6 +19,7 @@
 import type { MemoryProvider, RetainItem, MemoryScope, RecallOptions, RecalledMemory } from './MemoryProvider';
 import { HindsightTagBuilder } from './HindsightTagBuilder';
 import { HindsightRetainQueue } from './HindsightRetainQueue';
+import { onDeviceOnly } from '../../services/onDevice/policy';
 
 export interface HindsightConfig {
   baseUrl: string;
@@ -88,7 +89,8 @@ export class HindsightClientAdapter implements MemoryProvider {
   }
 
   private async doRetain(item: RetainItem): Promise<void> {
-    if (!this.client) return;
+    // Asked again here: "Keep everything on this computer" may have gone on while it waited in the queue.
+    if (!this.client || onDeviceOnly()) return;
     const bankId = this.tags.bankId(item.scope, this.config.defaultBank);
     const tags = this.tags.retainTags(item.scope, item.source, item.mode);
     try {

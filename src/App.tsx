@@ -7,6 +7,7 @@ import Launcher, { type LauncherRequest } from "./components/Launcher"
 import ModelSelectorWindow from "./components/ModelSelectorWindow"
 import { OverlayPillWindow, OverlayToggleWindow } from "./components/OverlayAuxWindows"
 import SettingsOverlay from "./components/SettingsOverlay"
+import { OnDeviceRefusalNotice } from "./components/onDevice/OnDeviceRefusalNotice"
 import StartupSequence from "./components/StartupSequence"
 import { EXIT_MS, launcherLanding } from "./components/startup/splashTimeline"
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion"
@@ -1315,7 +1316,9 @@ const App: React.FC = () => {
   // main the same way and takes the same path; it may name no event.
   useEffect(() => {
     const start = async (req: { title?: string; calendarEventId?: string }, from: string) => {
-      if (await window.electronAPI?.getMeetingActive?.().catch(() => false)) return;
+      // A practice interview makes way for a real meeting (main: AppState.startMeeting).
+      const practising = await window.electronAPI?.practice?.state().then((s) => !!s?.phase, () => false);
+      if (!practising && await window.electronAPI?.getMeetingActive?.().catch(() => false)) return;
       setIsSettingsOpen(false);
       // What the Launcher's button does before it starts one (Launcher.tsx CTA).
       emitOrchestratorEvent({ type: 'turn:done', surface: 'meeting' });
@@ -1634,6 +1637,7 @@ const App: React.FC = () => {
                     </AnimatePresence>
                   )}
                 </GenieModal>
+                <OnDeviceRefusalNotice />
                 <ToastViewport />
               </ToastProvider>
             </QueryClientProvider>

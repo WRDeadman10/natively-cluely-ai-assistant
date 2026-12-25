@@ -12,6 +12,8 @@ import { embeddingConfigChanged } from './embeddingConfigIdentity';
 import { describeEmbeddingProvider, type EmbeddingProviderDescription } from './embeddingStatus';
 import { IEmbeddingProvider } from './providers/IEmbeddingProvider';
 import { LocalEmbeddingProvider } from './providers/LocalEmbeddingProvider';
+import { BUNDLED_LOCAL_EMBEDDING } from './bundledLocalEmbedding';
+import { onDeviceOnly, OnDeviceRefusedError } from '../services/onDevice/policy';
 
 const MAX_RETRIES = 3;
 const RETRY_DELAY_BASE_MS = 2000;
@@ -331,6 +333,16 @@ export class EmbeddingPipeline {
         } catch {
             /* best effort: the instance is unreachable either way */
         }
+    }
+
+    /**
+     * The bundled on-device model's instance, for a caller that needs its fixed
+     * space whatever provider is active (services/answerBank). Null when the
+     * local slot holds another model. Ask each time: a config change replaces it.
+     */
+    getBundledLocalProvider(): IEmbeddingProvider | null {
+        const p = this.fallbackProvider;
+        return p instanceof LocalEmbeddingProvider && p.model === BUNDLED_LOCAL_EMBEDDING.modelId ? p : null;
     }
 
     private async _doInitialize(config: AppAPIConfig, generation: number): Promise<void> {
@@ -1107,8 +1119,18 @@ export class EmbeddingPipeline {
         return this.embedBatchWithTimeout(this.provider, texts);
     }
 
+    /**
+     * "Keep everything on this computer": no text to a hosted model, not even in
+     * the moment between the switch going on and the provider being chosen again
+     * (EmbeddingProviderResolver seats none while it is on).
+     */
+    private assertMayEmbed(provider: IEmbeddingProvider): void {
+        if (onDeviceOnly() && describeEmbeddingProvider(provider).location !== 'on-device') throw new OnDeviceRefusedError();
+    }
+
     /** One batch through ONE given provider, under EMBED_TIMEOUT_MS. */
-    private embedBatchWithTimeout(provider: IEmbeddingProvider, texts: string[]): Promise<number[][]> {
+    private async embedBatchWithTimeout(provider: IEmbeddingProvider, texts: string[]): Promise<number[][]> {
+        this.assertMayEmbed(provider);
         return new Promise<number[][]>((resolve, reject) => {
             const timer = setTimeout(() => {
                 reject(new Error(
@@ -1411,6 +1433,7 @@ export class EmbeddingPipeline {
         if (!provider) {
             throw new Error('Embedding provider not initialized');
         }
+        this.assertMayEmbed(provider);
         const queryStartedAt = Date.now();
         // Capture `provider` before the await boundary — if a concurrent
         // getEmbeddingsWithFallback() promotes the fallback while this call is
@@ -1666,6 +1689,7 @@ export class EmbeddingPipeline {
      * Throws if the provider does not respond within EMBED_TIMEOUT_MS (30s).
      */
     private async embedWithTimeout(provider: IEmbeddingProvider, text: string, chunkLabel: string): Promise<number[]> {
+        this.assertMayEmbed(provider);
         return new Promise<number[]>((resolve, reject) => {
             const timer = setTimeout(() => {
                 reject(new Error(

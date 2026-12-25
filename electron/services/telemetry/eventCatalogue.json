@@ -456,7 +456,7 @@
     },
     {
       "name": "stt_error",
-      "tells": "Speech to text failed on one channel. Sent once per streak for a drop the app reconnects from, and every time for an error that stops speech (the key refused, the plan's speech used up, the on-device engine unavailable). The record's provider is the speech provider: 'custom' for a server at an address the user typed, 'local-whisper' or 'apple-speech' for a model on this computer, 'unknown' for an id this version does not know. stt_reconnect counts every drop with its reason, stt_failover says who took over.",
+      "tells": "Speech to text failed on one channel. Sent once per streak for a drop the app reconnects from, and every time for an error that stops speech (the key refused, the plan's speech used up, the on-device engine unavailable). The record's provider is the speech provider: 'custom' for a server at an address the user typed, 'local-whisper', 'local-server' or 'apple-speech' for speech on this computer, 'unknown' for an id this version does not know. stt_reconnect counts every drop with its reason, stt_failover says who took over.",
       "fields": {
         "kind": {
           "type": "string",
@@ -2815,7 +2815,7 @@
         },
         "provider": {
           "type": "string",
-          "meaning": "Speech-to-text provider: 'custom' is a server whose address the user typed, 'local-whisper' and 'apple-speech' run on this computer, 'unknown' is an id this version does not know.",
+          "meaning": "Speech-to-text provider: 'custom' is a server whose address the user typed, 'local-whisper', 'local-server' (a speech server of the user's) and 'apple-speech' run on this computer, 'unknown' is an id this version does not know.",
           "values": [
             "natively",
             "deepgram",
@@ -2830,6 +2830,7 @@
             "nvidia_nim",
             "custom",
             "local-whisper",
+            "local-server",
             "apple-speech",
             "unknown"
           ]
@@ -2864,7 +2865,7 @@
         },
         "provider": {
           "type": "string",
-          "meaning": "Speech-to-text provider: 'custom' is a server whose address the user typed, 'local-whisper' and 'apple-speech' run on this computer, 'unknown' is an id this version does not know.",
+          "meaning": "Speech-to-text provider: 'custom' is a server whose address the user typed, 'local-whisper', 'local-server' (a speech server of the user's) and 'apple-speech' run on this computer, 'unknown' is an id this version does not know.",
           "values": [
             "natively",
             "deepgram",
@@ -2879,6 +2880,7 @@
             "nvidia_nim",
             "custom",
             "local-whisper",
+            "local-server",
             "apple-speech",
             "unknown"
           ]
@@ -2913,7 +2915,7 @@
         },
         "from": {
           "type": "string",
-          "meaning": "Who transcribed until now. Speech-to-text provider: 'custom' is a server whose address the user typed, 'local-whisper' and 'apple-speech' run on this computer, 'unknown' is an id this version does not know.",
+          "meaning": "Who transcribed until now. Speech-to-text provider: 'custom' is a server whose address the user typed, 'local-whisper', 'local-server' (a speech server of the user's) and 'apple-speech' run on this computer, 'unknown' is an id this version does not know.",
           "values": [
             "natively",
             "deepgram",
@@ -2928,6 +2930,7 @@
             "nvidia_nim",
             "custom",
             "local-whisper",
+            "local-server",
             "apple-speech",
             "unknown"
           ]
@@ -2949,6 +2952,7 @@
             "nvidia_nim",
             "custom",
             "local-whisper",
+            "local-server",
             "apple-speech",
             "unknown",
             "none"

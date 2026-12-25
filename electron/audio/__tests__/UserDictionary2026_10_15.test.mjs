@@ -140,7 +140,7 @@ test('Settings: the IPC pair saves through the cleaner and refreshes the live te
     assert.match(preload, /setUserDictionary: \(terms: string\[\]\) => ipcRenderer\.invoke\('user-dictionary-set', terms\)/);
     const overlay = read('src/components/SettingsOverlay.tsx');
     const audio = overlay.indexOf("{activeTab === 'audio' && (");
-    const dictAt = overlay.indexOf('<SpeechDictionarySettings sttProvider={sttProvider} />');
+    const dictAt = overlay.indexOf('<SpeechDictionarySettings sttProvider={sttProvider} sttModelIds={speechModelIds} />');
     // Under the input and output devices, above the meeting app's mute row (2026-10-20).
     // Anchored on markup (the section heading, the mute row's icon), not comments.
     const heading = overlay.indexOf("{t('Audio Configuration')}");

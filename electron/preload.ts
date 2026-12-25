@@ -4,7 +4,9 @@ import type { NativelyUsageResponse, NativelyPlansResponse, NativelyPackKeyState
 import type { LastCheckout } from '../src/types/lastCheckout';
 import type { OpenedCheckout } from '../src/types/openedCheckout';
 import type { SavedKeyKinds } from '../src/types/savedKeyKinds';
-import type { MeetingOutputsApi } from '../src/types/meetingOutputs';
+import type { AnswerStyleChoice, InterviewBriefEntry, InterviewBriefList, InterviewBriefResult } from '../src/types/interviewBrief';
+import type { MeetingOutputsApi, OutputResult, TranscriptExportOptions } from '../src/types/meetingOutputs';
+import type { SessionTermsState } from '../src/types/sessionTerms';
 import type { ConnectorsApi } from '../src/types/connectors';
 import type { AutoAnswerModelInstall, AutoAnswerModelSavings } from './premium/autoAnswer';
 type AutoAnswerModelState = { install: AutoAnswerModelInstall; savings: AutoAnswerModelSavings; judgeViaNatively?: boolean };
@@ -43,6 +45,8 @@ interface DirectAssistRequest {
   }>;
   transcript?: string;
   imagePaths?: string[];
+  /** Ids from attachDocument; main holds the text. */
+  documentIds?: string[];
   requestedLanguage?: string;
   requestedFormat?: string;
   maxContextChars?: number;
@@ -429,7 +433,7 @@ interface ElectronAPI {
       | 'qwen'
       | 'nvidia_nim'
       | 'natively'
-      | 'local-whisper' | 'apple-speech',
+      | 'local-whisper' | 'local-server' | 'apple-speech',
   ) => Promise<{ success: boolean; error?: string }>;
   getAppleSpeechLocales: () => Promise<{ available: boolean; supported: string[]; installed: string[]; reserved: string[]; maxReserved: number }>;
   installAppleSpeechLocale: (locale: string) => Promise<{ ok: boolean; error?: string }>;
@@ -596,7 +600,7 @@ interface ElectronAPI {
   generateWhatToSay: (
     question?: string,
     imagePaths?: string[],
-    options?: { promptInstruction?: string; domContext?: string; domContextEnvelope?: unknown },
+    options?: { promptInstruction?: string; domContext?: string; domContextEnvelope?: unknown; documentIds?: string[] },
   ) => Promise<{
     answer: string | null;
     question?: string;
@@ -937,7 +941,7 @@ interface ElectronAPI {
     message: string,
     imagePaths?: string[],
     context?: string,
-    options?: { skipSystemPrompt?: boolean; ignoreKnowledgeMode?: boolean; liveQuestion?: boolean; parallel?: boolean; clientRequestId?: string },
+    options?: { skipSystemPrompt?: boolean; ignoreKnowledgeMode?: boolean; documentIds?: string[]; liveQuestion?: boolean; parallel?: boolean; clientRequestId?: string },
   ) => Promise<void>;
   onGeminiStreamToken: (callback: (token: string, meta?: { streamId?: number }) => void) => () => void;
   onGeminiStreamDone: (callback: (data?: { finalText?: string; streamId?: number; incomplete?: boolean; incompleteReason?: string }) => void) => () => void;
@@ -1332,6 +1336,51 @@ interface ElectronAPI {
   getUsageStatistics: () => Promise<boolean>;
   setUsageStatistics: (enabled: boolean) => Promise<{ success: boolean; error?: string }>;
   exportDebugLogs: () => Promise<{ success: boolean; path?: string; files?: string[]; error?: string }>;
+  getHandsFreeAnswers: () => Promise<{ available: boolean; enabled: boolean }>;
+  setHandsFreeAnswers: (enabled: boolean) => Promise<{ success: boolean; error?: string }>;
+  answerBankStatus: () => Promise<{ count: number; enabled: boolean; ready: boolean }>;
+  answerBankSetEnabled: (enabled: boolean) => Promise<{ success: boolean; error?: string }>;
+  answerBankShowFile: () => Promise<{ success: boolean }>;
+  // [local feature type] interview brief
+  interviewBriefList: () => Promise<InterviewBriefList>;
+  interviewBriefSave: (brief: Partial<InterviewBriefEntry>) => Promise<InterviewBriefResult>;
+  interviewBriefRemove: (id: string) => Promise<InterviewBriefResult>;
+  interviewBriefSetActive: (id: string | null) => Promise<InterviewBriefResult>;
+  interviewBriefImportText: () => Promise<{ success: boolean; canceled?: boolean; text?: string; cut?: boolean; error?: string }>;
+  // [local feature type] answer style
+  answerStyleGet: () => Promise<{ success: boolean; style?: AnswerStyleChoice; formatSkill?: string | null; error?: string }>;
+  answerStyleSet: (patch: Partial<AnswerStyleChoice>) => Promise<{ success: boolean; style?: AnswerStyleChoice; error?: string }>;
+  // [local feature type] answer bank editor
+  answerBankList: () => Promise<import('./services/answerBank/bankFile').BankView | import('./services/answerBank/bankFile').BankFailure>;
+  answerBankSave: (revision: string, id: string | null, topic: import('./services/answerBank/bankFile').TopicInput) => Promise<(import('./services/answerBank/bankFile').BankView & { id: string }) | import('./services/answerBank/bankFile').BankFailure>;
+  answerBankDelete: (revision: string, id: string) => Promise<import('./services/answerBank/bankFile').BankView | import('./services/answerBank/bankFile').BankFailure>;
+  answerBankTry: (question: string) => Promise<{ success: boolean; error?: string; matches?: Array<{ id: string; score: number; used: boolean }>; needed?: number; byMeaning?: boolean; preparing?: boolean; withheld?: boolean }>;
+  answerBankImport: () => Promise<{ success: boolean; error?: string; canceled?: boolean; drafts?: import('./services/answerBank/bankImport').TopicDraft[]; skipped?: number; over?: number }>;
+  answerBankShorten: (ask: string[], points: string[]) => Promise<{ success: boolean; error?: string; points?: string[]; addedNumbers?: string[] }>;
+  // [local feature type] practice
+  practice: import('./services/practice/practiceApi').PracticeApi;
+  // [local feature type] on-device mode
+  onDeviceStatus: () => Promise<import('../src/types/onDevice').OnDeviceStatusResult>;
+  onDeviceEnabled: () => Promise<boolean>;
+  onDeviceSetEnabled: (enabled: boolean) => Promise<import('../src/types/onDevice').OnDeviceResult>;
+  onDeviceFix: (id: import('../src/types/onDevice').OnDeviceFix['id'], name: string) => Promise<import('../src/types/onDevice').OnDeviceResult>;
+  onOnDeviceChanged: (callback: (state: { enabled: boolean }) => void) => () => void;
+  onOnDeviceRefused: (callback: () => void) => () => void;
+  // [local feature type] session terms
+  sessionTermsGet: () => Promise<SessionTermsState>;
+  sessionTermsAccept: (key: string, terms: string[]) => Promise<SessionTermsState>;
+  sessionTermsDismiss: (key: string, terms: string[]) => Promise<SessionTermsState>;
+  sessionTermsRestore: (key: string) => Promise<SessionTermsState>;
+  // [local feature type] document attach
+  attachDocument: (file: File) => Promise<{ success: true; document: { id: string; name: string; chars: number; pagesWithoutText?: number; cut?: true }; staysHere: boolean } | { success: false; error: string }>;
+  settleDocuments: (ids: string[]) => Promise<{ success: boolean; kept: string[]; withheld: boolean }>;
+  releaseDocuments: (ids: string[]) => Promise<{ success: boolean }>;
+  // [local feature type] speech server
+  speechServerGet: () => Promise<{ success: boolean; url?: string; model?: string; error?: string }>;
+  speechServerSave: (config: { url: string; model: string }) => Promise<{ success: boolean; url?: string; model?: string; error?: string }>;
+  speechServerTest: (config: { url: string; model: string }) => Promise<{ success: boolean; ms?: number; error?: string }>;
+  // [local feature type] transcript export
+  exportMeetingTranscript: (meetingId: string, opts: TranscriptExportOptions) => Promise<OutputResult & { canceled?: boolean; fileName?: string }>;
   getStealthShortcutGuard: () => Promise<boolean>;
   setStealthShortcutGuard: (enabled: boolean) => Promise<{ success: boolean }>;
   getHideDockIcon: () => Promise<boolean>;
@@ -2190,7 +2239,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       | 'qwen'
       | 'nvidia_nim'
       | 'natively'
-      | 'local-whisper' | 'apple-speech',
+      | 'local-whisper' | 'local-server' | 'apple-speech',
   ) => ipcRenderer.invoke('set-stt-provider', provider),
   getSttProvider: () => ipcRenderer.invoke('get-stt-provider'),
   getAppleSpeechLocales: () => ipcRenderer.invoke('apple-speech:get-locales'),
@@ -2469,7 +2518,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   generateWhatToSay: (
     question?: string,
     imagePaths?: string[],
-    options?: { promptInstruction?: string; domContext?: string; domContextEnvelope?: unknown },
+    options?: { promptInstruction?: string; domContext?: string; domContextEnvelope?: unknown; documentIds?: string[] },
   ) => ipcRenderer.invoke('generate-what-to-say', question, imagePaths, options),
   startDirectAssist: (request: DirectAssistRequest) =>
     ipcRenderer.invoke('direct-assist-stream', request),
@@ -2917,7 +2966,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     message: string,
     imagePaths?: string[],
     context?: string,
-    options?: { skipSystemPrompt?: boolean; ignoreKnowledgeMode?: boolean; liveQuestion?: boolean; parallel?: boolean; clientRequestId?: string },
+    options?: { skipSystemPrompt?: boolean; ignoreKnowledgeMode?: boolean; documentIds?: string[]; liveQuestion?: boolean; parallel?: boolean; clientRequestId?: string },
   ) => ipcRenderer.invoke('gemini-chat-stream', message, imagePaths, context, options),
 
   onGeminiStreamToken: (callback: (token: string, meta?: { streamId?: number }) => void) => {
@@ -3721,6 +3770,77 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getUsageStatistics: () => ipcRenderer.invoke('get-usage-statistics'),
   setUsageStatistics: (enabled: boolean) => ipcRenderer.invoke('set-usage-statistics', enabled),
   exportDebugLogs: () => ipcRenderer.invoke('export-debug-logs'),
+  getHandsFreeAnswers: () => ipcRenderer.invoke('get-hands-free-answers'),
+  setHandsFreeAnswers: (enabled: boolean) => ipcRenderer.invoke('set-hands-free-answers', enabled),
+  answerBankStatus: () => ipcRenderer.invoke('answer-bank:status'),
+  answerBankSetEnabled: (enabled: boolean) => ipcRenderer.invoke('answer-bank:set-enabled', enabled),
+  answerBankShowFile: () => ipcRenderer.invoke('answer-bank:show-file'),
+  // [local feature] interview brief
+  interviewBriefList: () => ipcRenderer.invoke('interview-brief:list'),
+  interviewBriefSave: (brief: Partial<InterviewBriefEntry>) => ipcRenderer.invoke('interview-brief:save', brief),
+  interviewBriefRemove: (id: string) => ipcRenderer.invoke('interview-brief:remove', id),
+  interviewBriefSetActive: (id: string | null) => ipcRenderer.invoke('interview-brief:set-active', id),
+  interviewBriefImportText: () => ipcRenderer.invoke('interview-brief:import-text'),
+  // [local feature] answer style
+  answerStyleGet: () => ipcRenderer.invoke('answer-style:get'),
+  answerStyleSet: (patch: Partial<AnswerStyleChoice>) => ipcRenderer.invoke('answer-style:set', patch),
+  // [local feature] answer bank editor
+  answerBankList: () => ipcRenderer.invoke('answer-bank:list'),
+  answerBankSave: (revision, id, topic) => ipcRenderer.invoke('answer-bank:save', revision, id, topic),
+  answerBankDelete: (revision, id) => ipcRenderer.invoke('answer-bank:delete', revision, id),
+  answerBankTry: (question: string) => ipcRenderer.invoke('answer-bank:try', question),
+  answerBankImport: () => ipcRenderer.invoke('answer-bank:import'),
+  answerBankShorten: (ask: string[], points: string[]) => ipcRenderer.invoke('answer-bank:shorten', ask, points),
+  // [local feature] practice
+  practice: {
+    options: () => ipcRenderer.invoke('practice:options'),
+    start: (request) => ipcRenderer.invoke('practice:start', request),
+    cancel: () => ipcRenderer.invoke('practice:cancel'),
+    state: () => ipcRenderer.invoke('practice:state'),
+    next: (questionId) => ipcRenderer.invoke('practice:next', questionId),
+    answer: (questionId, text) => ipcRenderer.invoke('practice:answer', questionId, text),
+    speech: (questionId, speaking) => ipcRenderer.invoke('practice:speech', questionId, speaking),
+    typing: (questionId, on) => ipcRenderer.invoke('practice:typing', questionId, on),
+    finish: () => ipcRenderer.invoke('practice:finish'),
+    retryFeedback: () => ipcRenderer.invoke('practice:retry-feedback'),
+    close: () => ipcRenderer.invoke('practice:close'),
+    onChanged: (callback) => {
+      const subscription = (_: any, state: any) => callback(state);
+      ipcRenderer.on('practice:changed', subscription);
+      return () => { ipcRenderer.removeListener('practice:changed', subscription); };
+    },
+  } satisfies import('./services/practice/practiceApi').PracticeApi,
+  // [local feature] on-device mode
+  onDeviceStatus: () => ipcRenderer.invoke('on-device:status'),
+  onDeviceEnabled: () => ipcRenderer.invoke('on-device:enabled'),
+  onDeviceSetEnabled: (enabled: boolean) => ipcRenderer.invoke('on-device:set-enabled', enabled),
+  onDeviceFix: (id: string, name: string) => ipcRenderer.invoke('on-device:fix', id, name),
+  onOnDeviceChanged: (callback: (state: { enabled: boolean }) => void) => {
+    const listener = (_: unknown, state: { enabled: boolean }) => callback(state);
+    ipcRenderer.on('on-device:changed', listener);
+    return () => { ipcRenderer.removeListener('on-device:changed', listener); };
+  },
+  onOnDeviceRefused: (callback: () => void) => {
+    const listener = () => callback();
+    ipcRenderer.on('on-device:refused', listener);
+    return () => { ipcRenderer.removeListener('on-device:refused', listener); };
+  },
+  // [local feature] session terms
+  sessionTermsGet: () => ipcRenderer.invoke('session-terms:get'),
+  sessionTermsAccept: (key: string, terms: string[]) => ipcRenderer.invoke('session-terms:accept', key, terms),
+  sessionTermsDismiss: (key: string, terms: string[]) => ipcRenderer.invoke('session-terms:dismiss', key, terms),
+  sessionTermsRestore: (key: string) => ipcRenderer.invoke('session-terms:restore', key),
+  // [local feature] document attach
+  // The File itself, as for attachLocalImage: only a File the user dropped has a path.
+  attachDocument: (file: File) => ipcRenderer.invoke('document-attach:add', webUtils.getPathForFile(file)),
+  settleDocuments: (ids: string[]) => ipcRenderer.invoke('document-attach:settle', ids),
+  releaseDocuments: (ids: string[]) => ipcRenderer.invoke('document-attach:release', ids),
+  // [local feature] speech server
+  speechServerGet: () => ipcRenderer.invoke('speech-server:get'),
+  speechServerSave: (config: { url: string; model: string }) => ipcRenderer.invoke('speech-server:save', config),
+  speechServerTest: (config: { url: string; model: string }) => ipcRenderer.invoke('speech-server:test', config),
+  // [local feature] transcript export
+  exportMeetingTranscript: (meetingId: string, opts: TranscriptExportOptions) => ipcRenderer.invoke('outputs:export-transcript', meetingId, opts),
   getStealthShortcutGuard: () => ipcRenderer.invoke('get-stealth-shortcut-guard'),
   setStealthShortcutGuard: (enabled: boolean) => ipcRenderer.invoke('set-stealth-shortcut-guard', enabled),
   getHideDockIcon: () => ipcRenderer.invoke('get-hide-dock-icon'),

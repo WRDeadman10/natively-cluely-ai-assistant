@@ -30,6 +30,8 @@ import { bioForNotes, isProOrTrialActive } from './services/proAccess';
 import { isArchivableEarlierNotes, isArchivableNotes } from './services/meeting/notesVersions';
 import { applyResumeCarry, fitResumedCallNames, isNotesPendingStatus, resumedPartAddedNothing, isResumePart, isSavedPartLine, mergeResumedMeeting, resumeMergeSuggestions, resumeBaseFrom, resumeCarryFrom, resumedSharedScreens, resumeMetadata, savedPartSpeakerIds, type MeetingSurfaceKind, type ResumeBase, type ResumeCarry, type ResumePart } from './services/meeting/meetingResume';
 import { applyNoteTemplate, noteTemplateById, type NoteTemplate } from './services/meeting/noteTemplates';
+import { practiceNotes } from './services/practice/practicePrompts';
+import type { PracticeRecord } from './services/practice/practiceSession';
 const crypto = require('crypto');
 
 /** Longest a derived fallback title may be: the same bound as a generated one. */
@@ -325,6 +327,8 @@ type ProcessMetadata = {
     calendarEvent?: import('./services/calendar/calendarSessionMatch').CalendarEventSnapshot;
     callKey?: string;
     source?: 'manual' | 'calendar';
+    /** A practice interview (services/practice): what is saved as its notes. */
+    practice?: { record?: PracticeRecord | null };
     /** A recovered meeting's saved speaking record (the live roster is gone). */
     callRoster?: { participants: string[]; spans: Array<{ name: string; start: number; end: number }>; count?: number };
     /** The user's name as the Zoom / Teams window showed it: names "Me" when the calendar gives no name. */
@@ -1290,7 +1294,13 @@ export class MeetingPersistence {
                 date: new Date().toISOString(),
                 duration: `${mins}:${Number(secs) < 10 ? '0' : ''}${secs}`,
                 summary: '',
-                detailedSummary: applyResumeCarry({ actionItems: [], keyPoints: [] }, resumeCarry),
+                detailedSummary: applyResumeCarry({
+                    actionItems: [], keyPoints: [],
+                    // A practice interview (services/practice): its feedback is its notes.
+                    // One recovered after a crash has no record; its lines still say what it was.
+                    ...(data.transcript.some((line) => line.origin === 'practice') ? { practice: true } : {}),
+                    ...(metadata?.practice?.record ? { practice: true, ...practiceNotes(metadata.practice.record) } : {}),
+                }, resumeCarry),
                 transcript: data.transcript,
                 usage: data.usage,
                 isProcessed: true,
@@ -2423,6 +2433,8 @@ export class MeetingPersistence {
         const db = DatabaseManager.getInstance();
         const details = db.getMeetingDetails(meetingId);
         if (!details || !Array.isArray(details.transcript) || details.transcript.length < 3) return false;
+        // A practice interview's notes are its feedback: meeting notes would replace it.
+        if (details.detailedSummary?.practice) return false;
         // One pass per meeting (#778): a second would race the first for the
         // notes and the status, and the first to finish would leave the other's
         // status looking abandoned.

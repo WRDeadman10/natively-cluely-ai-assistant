@@ -315,11 +315,18 @@ export const RECOVERED_ANSWER_MAX_AGE_MS = 60_000;
  * and recent enough to still be the open question. Auto Answer's own judge
  * decides whether it is a question at all.
  */
-export function recoveredLineMayBeAnswered(seg: RecoveredSegment, nowMs: number): boolean {
+export function recoveredLineMayBeAnswered(seg: Pick<RecoveredSegment, 'source' | 'text' | 'endTimestamp'>, nowMs: number): boolean {
     if (seg.source !== 'system') return false;
     if (!(seg.text ?? '').trim()) return false;
     return nowMs - seg.endTimestamp <= RECOVERED_ANSWER_MAX_AGE_MS;
 }
+
+/**
+ * Text that a provider itself delivers this long after its words were said
+ * (LocalServerSTT's `ageMs`) is not live any more: the call has moved on. As
+ * long as hands-free answers lets a question wait (handsFreeAnswers.MAX_WAIT_MS).
+ */
+export const LATE_SPEECH_MS = 10_000;
 
 /** Inserts by timestamp, after any entry with the same time, so the list stays in time order. */
 export function insertSortedByTimestamp<T extends { timestamp: number }>(list: T[], item: T): number {
@@ -503,8 +510,8 @@ export interface RecoveryPlanInput {
 
 export interface RecoveryPlanEntry { id: string; kind: RecoveryTranscriberKind }
 
-/** Providers that run on this machine. */
-export const LOCAL_STT_PROVIDERS: ReadonlySet<string> = new Set(['local-whisper', 'apple-speech']);
+/** Providers that run on this machine ('local-server': a speech server the user runs on it). */
+export const LOCAL_STT_PROVIDERS: ReadonlySet<string> = new Set(['local-whisper', 'local-server', 'apple-speech']);
 
 /**
  * Providers a second, separate instance can be opened for, fed the missed

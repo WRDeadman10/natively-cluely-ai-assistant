@@ -1036,6 +1036,7 @@ interface Meeting {
         actionItemsTitle?: string;
         keyPointsTitle?: string;
         sections?: Array<{ title: string; bullets: string[] }>;
+        practice?: boolean;
         sectionsV3?: Array<{ id: string; title: string; order?: number; bullets: Array<{ id?: string; text: string; confidence?: 'high' | 'medium' | 'low'; evidence?: Evidence[]; fromUserNotes?: boolean }> }>;
         tldr?: string[];
         whatChanged?: string[];
@@ -2419,7 +2420,8 @@ const MeetingDetails: React.FC<MeetingDetailsProps> = ({ meeting: initialMeeting
     );
     // Overlay meetings resume here; a notepad meeting resumes in the notepad (and
     // older meetings, which never stored it, count as overlay meetings).
-    const resumeOnPage = resumeSpot(baseMeeting.surface) === 'page';
+    // A practice interview is over when it ends: a call recorded into it would be mixed with its answers.
+    const resumeOnPage = resumeSpot(baseMeeting.surface) === 'page' && !baseMeeting.detailedSummary?.practice;
     // Notes still being written do not hold Resume back: the resumed Stop writes
     // them over the whole meeting (meetingResume.resumeBlockReason).
     const resumeDisabled = meetingRunning || resumeBusy;
@@ -3082,6 +3084,7 @@ ${meeting.detailedSummary.keyPoints?.map(item => `- ${item}`).join('\n') || 'Non
                             {/* Date formatting could be improved to use meeting.date if it's an ISO string */}
                             <div className="text-xs text-text-tertiary font-medium mb-1">
                                 {new Date(meeting.date).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}
+                                {meeting.detailedSummary?.practice && <span>{' · '}{t('Practice')}</span>}
                                 {/* Who was in the call, from the Meet page (meetingDetection/callRoster). */}
                                 {meeting.detailedSummary?.callParticipants && meeting.detailedSummary.callParticipants.length > 0 && (
                                     <span title={meeting.detailedSummary.callParticipants.join(', ')}>

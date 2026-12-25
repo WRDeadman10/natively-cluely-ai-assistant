@@ -559,6 +559,7 @@ export function buildDirectAssistRequest(input: DirectAssistRequestInput): Direc
     history: freezeHistory(input.history),
     transcript: typeof input.transcript === 'string' ? input.transcript : '',
     meetingTranscript: typeof input.meetingTranscript === 'string' ? input.meetingTranscript : '',
+    ...(typeof input.attachedDocuments === 'string' && input.attachedDocuments ? { attachedDocuments: input.attachedDocuments } : {}),
     imagePaths: Object.freeze((Array.isArray(input.imagePaths) ? input.imagePaths : [])
       .filter((path): path is string => typeof path === 'string' && Boolean(path))),
     requestedLanguage,
@@ -569,6 +570,22 @@ export function buildDirectAssistRequest(input: DirectAssistRequestInput): Direc
     modelInputChars: Math.max(MIN_MAX_CONTEXT_CHARS, (contextTokens - capabilities.outputBudgetTokens) * 4),
     smallModel: capabilities.tier === 'local-small',
   });
+}
+
+/**
+ * Whether this model's prompt is too small for `chars` of attached documents beside the rest. The documents are never
+ * trimmed to fit, so one sized for a large model makes every request to a small one fail with CONTEXT_TOO_LARGE.
+ * Twice over: markup in a code file nearly doubles when escaped.
+ */
+export function directAssistPromptTooSmallFor(
+  chars: number,
+  input: Pick<DirectAssistRequestInput, 'selection' | 'maxContextChars' | 'contextWindowTokens'>,
+): boolean {
+  try {
+    return buildDirectAssistRequest({ ...input, requestId: 'size', source: 'typed', currentRequest: 'size' }).maxContextChars < chars * 2;
+  } catch {
+    return true;
+  }
 }
 
 function section(label: string, body: string): string {
@@ -785,6 +802,7 @@ function renderUserPrompt(request: DirectAssistRequest, parts: MutablePromptPart
     // the transcript scope is denied for a cloud provider. A bespoke tag name
     // here would silently bypass that enforcement entirely.
     parts.meetingTranscript ? scopedBlock('evidence', parts.meetingTranscript, ' source_type="MEETING_TRANSCRIPT"') : '',
+    request.attachedDocuments ?? '',
     section('CURRENT REQUEST - HIGHEST AUTHORITY', request.currentRequest),
   ].filter(Boolean).join('\n\n');
 }

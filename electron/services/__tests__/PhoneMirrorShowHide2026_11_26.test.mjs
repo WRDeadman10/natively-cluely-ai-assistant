@@ -528,6 +528,8 @@ function windowHelperFixture(platform) {
     restore() { ops.push(`${name}.restore`); this.minimized = false; },
     show: () => ops.push(`${name}.show`),
     showInactive: () => ops.push(`${name}.showInactive`),
+    isAlwaysOnTop: () => false,
+    setAlwaysOnTop: (on) => ops.push(`${name}.topmost:${on}`),
     focus: () => {},
     setContentProtection: () => {},
     hide: () => ops.push(`${name}.hide`),
@@ -626,6 +628,17 @@ for (const platform of ['darwin', 'win32']) {
       if (platform === 'darwin') assert.ok(restoreAt >= 0 && restoreAt < showAt, ops.join(','));
       else assert.equal(restoreAt, -1, ops.join(','));
       assert.equal(helper.isVisible(), true);
+    });
+
+    // Windows keeps the old place in the stack on showInactive: without this the
+    // launcher was shown behind a maximized window. macOS orders it front itself.
+    test(`an inactive show ${platform === 'win32' ? 'raises the launcher over other windows, never focusing it' : 'needs no raise'}`, () => {
+      const { helper, ops } = windowHelperFixture(platform);
+      helper.isWindowVisible = false;
+      helper.switchToLauncher(true);
+      const raise = ops.filter((op) => op.startsWith('launcher.topmost'));
+      assert.deepEqual(raise, platform === 'win32' ? ['launcher.topmost:true', 'launcher.topmost:false'] : []);
+      assert.ok(!ops.includes('launcher.focus'), ops.join(','));
     });
 
     test('a listener that throws does not break the hide', () => {

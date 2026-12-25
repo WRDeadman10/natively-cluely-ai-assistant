@@ -21,6 +21,7 @@ import type { NotesDocument } from './notesDocument';
 import { nativelyIdentityHeaders } from '../nativelyIdentity';
 import { withNoticesVersion } from '../notices/noticeHooks';
 import { ConnectionError, httpRequest, type FetchLike } from './httpRequest';
+import { ON_DEVICE_SEND_MESSAGE } from '../onDevice/policy';
 import { readTextFileSync, writeFileAtomicSync, type AtomicFileDeps } from './atomicFile';
 import type { MeetingDeleteHandle, MeetingDeleteTarget } from '../../db/meetingDeleteObservers';
 import type { ConnectionErrorKind, OutputResult, ShareLinkInfo } from '../../../src/types/meetingOutputs';
@@ -312,6 +313,7 @@ export function describeShareError(kind: ConnectionErrorKind | undefined, action
             : 'The link could not be turned off right now. Try again in a few minutes.';
         case 'invalid_input': return 'The server did not accept these notes. Try again after the notes have finished.';
         case 'forbidden': return 'The server did not recognise this link as yours, so it stays on. Try again later.';
+        case 'on_device': return ON_DEVICE_SEND_MESSAGE;
         default: return action === 'create'
             ? `Something went wrong talking to ${SHARE_SERVICE}. Try again.`
             : 'The link could not be turned off. Try again.';

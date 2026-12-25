@@ -5,11 +5,37 @@
 
 </div>
 
+> [!IMPORTANT]
+> **This is an unofficial fork.** This project is based on Natively, originally developed by Natively AI Private Limited.
+>
+> It is not made, reviewed, endorsed or supported by Natively AI Private Limited. The official app is at [heynatively.com](https://heynatively.com) and in the [original repository](https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant). This fork is free, for personal and non-commercial use only, under the same [license](LICENSE). The text below the fork notes is the original README, and its prices, plans, downloads and support describe the official app.
+
+## What this fork adds
+
+All of it runs on your own API key or on local models, and is separate from the paid Pro features, which are not included and cannot be activated here.
+
+| Addition | Where |
+| :-- | :-- |
+| Interview brief: company, role, job description, facts and instructions for each interview | Settings > Interview |
+| Answer format, tone and story structure | Settings > Interview |
+| Answer bank: your own points for likely questions, with an editor and document import | Settings > Interview |
+| Practice interview with follow-ups and feedback | Settings > Interview |
+| Hands-free answers when the other person finishes a question | Settings > General |
+| Keep everything on this computer: one switch that refuses every cloud service | Settings > General |
+| Attach a PDF, Word, text or code file to a question | Drop it on the overlay |
+| Suggested speech words, and a local speech server | Settings > Audio |
+| Save a transcript as a file | A past meeting > Share |
+| `OPENAI_API_KEY` from the environment, in source builds | Automatic |
+
+**Run it from source** (Node.js 24 and Rust are needed): `npm install`, then `npm start`. Tested on Windows 11 only. Nothing has been run on macOS. Check that your interview allows AI help before you use it there.
+
+---
+
 **Natively is a desktop AI interview assistant that helps job seekers answer live interview questions, and a bot-free meeting note taker, on macOS 12+ and Windows 10/11.** In a behavioral, coding or system design round it hears the question and answers in an overlay that is hidden from screen shares. After any call it writes the notes, action items and follow-up email, with no bot joining Zoom, Google Meet or Teams.
 
 **Price:** $0 for personal use with your own AI keys or a local Ollama model, no card needed. Natively Pro is $30 a year (or $60 lifetime). The hosted Natively API starts at $8 a month (Standard), and a one-time $5 Light pack covers 2 hours within 2 days, with nothing to renew. Every plan: [heynatively.com/pricing](https://heynatively.com/pricing). **License:** source-available under the [Natively Personal Use Source License v1.0](LICENSE): free for personal, educational, research and non-commercial use, and commercial use needs a written license.
 
-**Official repository and website:** this repository, [github.com/Natively-AI-assistant/natively-cluely-ai-assistant](https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant), is the only official source of Natively, and [heynatively.com](https://heynatively.com) is its only website. Current prices are always on [heynatively.com/pricing](https://heynatively.com/pricing); copies of this README on other sites and in forks can be out of date.
+**Official repository and website:** the original repository, [github.com/Natively-AI-assistant/natively-cluely-ai-assistant](https://github.com/Natively-AI-assistant/natively-cluely-ai-assistant), is the only official source of Natively, and [heynatively.com](https://heynatively.com) is its only website. Current prices are always on [heynatively.com/pricing](https://heynatively.com/pricing); copies of this README on other sites and in forks can be out of date.
 
 | How you run it | Price | What you get |
 | :-- | :-- | :-- |
