@@ -190,9 +190,11 @@ function isSignedBuild(): boolean {
  *  - macOS packaged: only when signed — Squirrel.Mac refuses to swap and
  *    relaunch an app that lacks a valid Developer ID signature, so an unsigned
  *    macOS build must fall back to the manual "open the download" flow.
+ *  - Built without premium/ (a fork): never. The update feed is the official
+ *    app's, so an install would replace the fork with a different program.
  */
 function canAutoInstall(): boolean {
-  if (!app.isPackaged) return false
+  if (!app.isPackaged || isCoreOnlyBuild()) return false
   if (process.platform === 'darwin') return isSignedBuild()
   return true
 }
@@ -1544,6 +1546,7 @@ import { liveHelperDisplayKind, type LiveHelperAction } from './llm/liveHelpers'
 import { autoAnswerDraftsAhead, autoAnswerStartsAtVerdict } from './llm/draftAheadGuard'
 import { AutoAnswerModelAutoInstall, removedByUserNow } from './services/autoAnswerModelAutoInstall'
 import { HandsFreeAnswers } from './services/handsFreeAnswers'
+import { isCoreOnlyBuild } from './services/coreBuild'
 import { buildUserIdentity } from './services/assist/assistPeople'
 import { notesMayUseModel } from './services/assist/assistPrivacy'
 import { showLauncherForReminderDraft } from './services/assist/reminderDraftWindow'
@@ -3703,6 +3706,8 @@ export class AppState {
     setTimeout(() => {
       if (process.env.NODE_ENV === "development") {
         console.log("[AutoUpdater] Development mode: Skipping auto check (use manual button)");
+      } else if (isCoreOnlyBuild()) {
+        console.log("[AutoUpdater] Unofficial build: Skipping auto check (the feed is the official app's)");
       } else if (this.isUndetectable) {
         // Stealth: no automatic egress (GitHub releases check). The manual
         // "check for updates" button stays user-initiated and untouched.
