@@ -242,8 +242,8 @@ describe('the prompts', () => {
     assert.match(styled.user, /# Question[\s\S]*# The format I want\n[^\n]*3 to 5 short bullets[\s\S]*Write my answer now/, 'beside the closing line, where a small model keeps it');
     setStyle('off', 'off', true);
     activate();
-    const story = await turn({ question: 'Tell me about a time you failed.' }, { answerType: 'behavioral_interview_answer' });
-    const other = await turn();
+    const story = await turn({ question: 'Tell me about a time you worked at Globex.' }, { answerType: 'behavioral_interview_answer' });
+    const other = await turn({ question: 'Tell me about yourself.' });
     assert.equal(story.system, other.system, 'reused between questions');
     assert.match(story.user, /one true story/);
     assert.doesNotMatch(other.user, /one true story/);
@@ -259,7 +259,7 @@ describe('the prompts', () => {
 
   test('the short prompt is unchanged without them', () => {
     const plain = buildLocalPrompt({ question: 'Q?', skills: 'S' });
-    assert.match(plain.system, /\n\n# About me, and the format I want\nS$/);
+    assert.match(plain.user, /\n\n# How I want every answer written\nS\n\nWrite my answer now, in exactly the format I ask for\. Nothing before or after it\.$/);
     assert.doesNotMatch(plain.system, /The interview I am in/);
   });
 

@@ -74,6 +74,15 @@ export function skillsInBlock(block: string): Array<{ name: string; text: string
     }));
 }
 
+/** Tells the skills that describe the user from those that say how to answer. Text that is in no skill block counts as the latter. */
+export function splitBackground(alwaysOnBlock: string | undefined): { background: string; skills: string } {
+    const all = skillsInBlock(alwaysOnBlock ?? '');
+    if (!all.length) return { background: '', skills: alwaysOnBlock?.trim() ?? '' };
+    const { looksLikeResume } = require('../interviewBrief/briefCore') as typeof import('../interviewBrief/briefCore');
+    const pick = (about: boolean): string => all.filter((s) => looksLikeResume(s.name, s.text) === about).map((s) => s.text).join('\n\n');
+    return { background: pick(true), skills: pick(false) };
+}
+
 const SETS_FORMAT_RE = new RegExp([
     // "bullets" alone is not enough: a game developer's background is full of them.
     String.raw`\b(?:short|brief|quick|concise|crisp|clear|tight|spoken|key|few|[1-9]|1[0-2]|two|three|four|five|six|in|as|no|only|use|using) bullets\b`,

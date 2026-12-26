@@ -158,7 +158,8 @@ test('the short prompt: a fixed system part, the user\'s facts and format, and o
     speech: `${'old line\n'.repeat(400)}last line`, history: `${'old answer\n'.repeat(400)}last answer`, transcriptEvidence: 'EARLIER' });
   const b = buildLocalPrompt({ question: 'Q2?', skills: 'SKILL' });
   assert.equal(a.system, b.system, 'reused between questions');
-  assert.match(a.system, /Never guess one[\s\S]*SKILL/);
+  assert.match(a.user, /Q1\?[\s\S]*SKILL[\s\S]*Write my answer now/, 'a short format is kept better beside the closing line');
+  assert.match(buildLocalPrompt({ question: 'Q?', skills: 'LONG '.repeat(600) }).system, /LONG/, 'a long one is read once');
   assert.ok(a.user.length < 5_000);
   assert.match(a.user, /25 December 2026[\s\S]*last answer[\s\S]*EARLIER[\s\S]*last line[\s\S]*- point[\s\S]*Q1\?/);
   assert.doesNotMatch(b.user, /Just said|Earlier questions|Prepared points/);

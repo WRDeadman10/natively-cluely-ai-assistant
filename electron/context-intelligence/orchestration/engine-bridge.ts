@@ -729,6 +729,23 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
       ? { note: input.diagramTurn.note, ...(diagramDesignAllowed ? { activeDesignBlock: input.diagramTurn.activeDesignBlock } : {}) }
       : undefined;
 
+    // What is written about the user, when a skill or a brief holds it: a question it does not cover gets a guide, and
+    // near-miss points about something else are left out.
+    let questionGuide = '';
+    let notesForQuestion = preparedNotes;
+    if (input.surface === 'what-to-answer' && input.questionSpeaker !== 'user' && input.questionSpeaker !== 'app' && SPEAKS_AS_USER.has(modeId)
+      && input.codingTask !== true && input.hasScreenContext !== true && !input.attachedDocumentIds?.length) {
+      try {
+        const { splitBackground } = require('../../services/answerStyle') as typeof import('../../services/answerStyle');
+        const known = [splitBackground(input.standingSkills).background, interviewBrief?.facts, userBio].filter((s) => s?.trim()).join('\n');
+        if (known) {
+          const scopes = require('../../services/answerBank/questionScope') as typeof import('../../services/answerBank/questionScope');
+          questionGuide = scopes.cloudGuide(question, known, preparedNotes);
+          if (questionGuide) notesForQuestion = undefined;
+        }
+      } catch { /* the question is answered as before */ }
+    }
+
     const composed = composePrompt({
       decision: result.decision,
       policy,
@@ -743,7 +760,8 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
       standingSkills: input.standingSkills,
       answeringRules: input.answeringRules,
       codeRepos,
-      preparedNotes,
+      preparedNotes: notesForQuestion,
+      questionGuide,
       attachedDocuments,
       interviewBrief,
       answerStyle: [input.answerStyle, input.starStory].filter(Boolean).join('\n') || undefined,
@@ -790,6 +808,8 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
         };
         if (attachedDocuments || interviewBrief || input.answerStyle || input.starStory || keepsBank()) {
           const { buildLocalPrompt } = require('../../services/answerBank/localPrompt') as typeof import('../../services/answerBank/localPrompt');
+          const { splitBackground } = require('../../services/answerStyle') as typeof import('../../services/answerStyle');
+          const own = splitBackground(input.standingSkills);
           Object.assign(composed, buildLocalPrompt({
             question, notes: preparedNotes, document: attachedDocuments,
             // Withheld or empty: convoSummary is what the scopes left.
@@ -799,7 +819,8 @@ export async function buildV3Prompt(input: BridgeInput): Promise<BridgeResult | 
             defaultLength: interviewBrief?.instructions && userInstructionsOverrideAppLength(analyzeUserInstructions(interviewBrief.instructions))
               ? undefined : input.defaultLengthDirective,
             brief: interviewBrief, style: input.answerStyle, star: input.starStory,
-            skills: [input.standingSkills, userBio, input.modeNotes, input.answeringRules, input.realtimeInstruction].filter((s) => s?.trim()).join('\n\n'),
+            background: [own.background, userBio, input.modeNotes].filter((s) => s?.trim()).join('\n\n'),
+            skills: [own.skills, input.answeringRules, input.realtimeInstruction].filter((s) => s?.trim()).join('\n\n'),
           }));
           console.log('[AnswerBank] short prompt for the on-device model');
         }

@@ -141,6 +141,8 @@ export interface ComposeInput {
    * Absent ⇒ byte-identical.
    */
   preparedNotes?: string;
+  /** How to answer a question the user's background does not cover (services/answerBank/questionScope). Absent ⇒ byte-identical. */
+  questionGuide?: string;
   /**
    * Documents the user attached to this one question: a ready section, already escaped, sized and
    * scope-checked (utils/overlayDocumentAttach). Absent ⇒ byte-identical.
@@ -3977,6 +3979,7 @@ export function composePrompt(input: ComposeInput): ComposedPrompt {
     // A "have you used X?" the code settled from the résumé carries only that verdict: the points could contradict it.
     input.preparedNotes?.trim() && !toolVerdict ? push('prepared_notes', preparedNotesSection(input.preparedNotes)) : '',
     // Weakest first: the style settings, this interview's own instructions, then the skills, which win.
+    input.questionGuide?.trim() && !toolVerdict ? push('question_guide', `# This question\n${input.questionGuide.trim()}`) : '',
     input.answerStyle?.trim() ? push('answer_style', answerStyleSection(input.answerStyle)) : '',
     input.interviewBrief?.instructions ? push('brief_instructions', briefInstructionsSection(input.interviewBrief.instructions)) : '',
     input.standingSkills?.trim() ? push('standing_skills',standingSkillsSection(input.standingSkills)) : '',
