@@ -12828,7 +12828,10 @@ export function initializeIpcHandlers(appState: AppState): void {
   safeHandle('ensure-ollama-running', async () => {
     try {
       const llmHelper = appState.processingHelper.getLLMHelper();
-      if (!llmHelper.isUsingOllama()) {
+      // With "Keep everything on this computer" on, Ollama is what the user wants even before a model is chosen:
+      // its models are listed only while it runs, so none could be chosen.
+      const { onDeviceOnly } = require('./services/onDevice/policy') as typeof import('./services/onDevice/policy');
+      if (!llmHelper.isUsingOllama() && !onDeviceOnly()) {
         console.log('[IPC ensure-ollama-running] Ollama not selected — no-op.');
         return { success: false, reason: 'ollama-not-selected' };
       }

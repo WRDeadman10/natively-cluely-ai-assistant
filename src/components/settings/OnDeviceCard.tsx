@@ -25,6 +25,7 @@ const SETTINGS_TAB: Partial<Record<OnDeviceArea, 'ai-providers' | 'audio'>> = {
 
 const ERRORS: Record<string, string> = {
     not_saved: 'This could not be saved, so nothing was changed. Check that the disk is not full, then try again.',
+    ollama_not_started: 'Ollama did not start. Open the Ollama app from the Start menu or Applications, or install it from ollama.com.',
     not_available: 'That model is no longer there. Choose another one.',
     off_until_restart: 'It is off now, but that could not be saved: it is on again after a restart. Check that the disk is not full and that Natively may write to it.',
 };
@@ -46,6 +47,9 @@ function describe(item: OnDeviceItem, enabled: boolean, t: (text: string) => str
             if (item.area === 'screenshots') return t('Your answer model runs in the cloud. Screenshots need an Ollama model that reads pictures.');
             if (item.area === 'speech') {
                 return `${name} ${enabled ? t('runs in the cloud, so nothing is transcribed. Choose Local Models.') : t('runs in the cloud. It would not be used; choose Local Models.')}`;
+            }
+            if (item.fix?.id === 'start-ollama') {
+                return `${name} ${enabled ? t('runs in the cloud, so it does not answer.') : t('runs in the cloud. It would not answer.')} ${t('Start Ollama to choose a model on this computer.')}`;
             }
             return `${name} ${enabled ? t('runs in the cloud, so it does not answer. Choose an Ollama model.') : t('runs in the cloud. It would not answer; choose an Ollama model.')}`;
         case 'ollama_down':
@@ -165,7 +169,7 @@ export const OnDeviceCard: React.FC<{ onOpenTab: (tab: 'ai-providers' | 'audio')
                                                 onClick={() => { const fix = item.fix!; void run(item.area, () => window.electronAPI?.onDeviceFix?.(fix.id, fix.name)); }}
                                             >
                                                 {busy === item.area && <Loader2 size={12} className="animate-spin motion-reduce:animate-none" aria-hidden="true" />}
-                                                {t('Use')} {item.fix.name}
+                                                {item.fix.id === 'start-ollama' ? t('Start') : t('Use')} {item.fix.name}
                                             </button>
                                         )}
                                         {!item.ok && !item.fix && tab && (

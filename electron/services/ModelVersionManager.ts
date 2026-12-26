@@ -331,7 +331,7 @@ function isClaudeModelId(lowerModelId: string): boolean {
  * tiers, where the fallback chain would have sent it a chat request.
  * Matched on whole `-` separated words so "gpt-5.4" style ids never trip it.
  */
-const NON_CHAT_MODEL_RE = /(?:^|[-_/.])(tts|transcribe|whisper|audio|realtime|image|embedding|embed|moderation|search|speech)(?:$|[-_/.\d])/;
+const NON_CHAT_MODEL_RE = /(?:^|[-_/.])(tts|transcribe|whisper|audio|realtime|live|image|embedding|embed|moderation|search|speech)(?:$|[-_/.\d])/;
 export function isNonChatModelId(modelId: string): boolean {
   return NON_CHAT_MODEL_RE.test(String(modelId || '').toLowerCase());
 }

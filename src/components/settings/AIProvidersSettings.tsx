@@ -5,6 +5,7 @@ import { visionAutoText, visionStatusText, visionAnswerInForce, visionStatesShow
 import { Plus, Trash2, Edit2, AlertCircle, Save, ChevronDown, Check, RefreshCw, ExternalLink, Loader2, LogOut, Cloud, Server, Eye, Info, MessageSquare, Image, ImageOff, FileText, User, Boxes, ClipboardList, Laptop, KeyRound } from 'lucide-react';
 import { CODEX_CLI_MODEL, cloudModelRows, codexCliSelectorId, codexModelOptions, type CodexModelCatalogResult, isModelAllowed, isOptInModelProvider, litellmModelLabel, gatewayModelLabel, ninerouterThinkingOptions, STANDARD_CLOUD_MODELS, prettifyModelId } from '../../utils/modelUtils';
 import { validateCurl } from '../../lib/curl-validator';
+import { onlyItsListIsMissing } from '../../lib/defaultModelKept.mjs';
 import { ProviderCard } from './ProviderCard';
 import { PICKER_MENU_WIDTH, Presence, SettingsMenu, SettingsMotionReady, SwapLabel, capPickerLabel, useMotionReadyAfter } from './SettingsRow';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
@@ -4164,6 +4165,8 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
         }
         if (isProviderEnabled('ollama')) {
             ollamaModels.forEach(m => opts.push({ id: `ollama-${m}`, name: `${m} (Local)` }));
+            // Its list is empty while it loads and while Ollama is off: the chosen model is still shown.
+            if (defaultModel.startsWith('ollama-') && ollamaModels.length === 0) opts.push({ id: defaultModel, name: `${defaultModel.slice('ollama-'.length)} (Local)` });
         }
         return opts;
     };
@@ -4200,6 +4203,13 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
         if (defaultModel.startsWith('antigravity:') && antigravityStatus.signedIn && antigravityError) return;
         const opts = buildAvailableModelOptions();
         if (!defaultModel || opts.some(o => o.id === defaultModel) || opts.length === 0) return;
+        const modelServers = [
+            { prefix: 'ollama-', on: isProviderEnabled('ollama'), models: ollamaModels },
+            { prefix: 'litellm/', on: !!hasStoredKey.litellm && isProviderEnabled('litellm'), models: litellmModels },
+            { prefix: 'ninerouter/', on: !!hasStoredKey.ninerouter && isProviderEnabled('ninerouter'), models: ninerouterModels },
+            { prefix: 'opencode/', on: !!hasStoredKey.opencode && isProviderEnabled('opencode'), models: opencodeModels },
+        ];
+        if (onlyItsListIsMissing(defaultModel, modelServers)) return;
         // A Codex model that is no longer offered (the CLI catalogue dropped it,
         // or it was a preset the ChatGPT backend now rejects, or it was un-ticked
         // in the Codex card) falls back to the Codex entry itself, then to any
@@ -4209,10 +4219,12 @@ export const AIProvidersSettings: React.FC<AIProvidersSettingsProps> = ({
             || (defaultModel.startsWith(CODEX_CLI_MODEL.id)
                 ? (opts.find(option => option.id === CODEX_CLI_MODEL.id)
                     ?? opts.find(option => option.id.startsWith(`${CODEX_CLI_MODEL.id}:`)))?.id : undefined)
+            // An uninstalled local model gives way to another local one, not to a cloud.
+            || (defaultModel.startsWith('ollama-') ? opts.find(option => option.id.startsWith('ollama-'))?.id : undefined)
             || opts[0].id;
         setDefaultModel(next);
         window.electronAPI?.setDefaultModel?.(next).catch(console.error);
-    }, [credentialsLoaded, defaultModel, hasStoredKey, preferredModels, isCodexReady, codexCliConfig.model, codexModelCatalog, customProviders, ollamaModels, litellmModels, ninerouterModels, disabledProviders, cloudEnabledModels, antigravityStatus.signedIn, antigravityModels, antigravityError]);
+    }, [credentialsLoaded, defaultModel, hasStoredKey, preferredModels, isCodexReady, codexCliConfig.model, codexModelCatalog, customProviders, ollamaModels, litellmModels, ninerouterModels, opencodeModels, disabledProviders, cloudEnabledModels, antigravityStatus.signedIn, antigravityModels, antigravityError]);
 
     // Load LiteLLM model IDs only when the proxy is configured. The active-model
     // selector should not expose stale `litellm/...` choices after the proxy is

@@ -23,6 +23,8 @@ export interface OnDeviceAnswerFacts {
     staysHere: boolean;
     /** Ollama answers on this computer (always true for a custom endpoint, which is not asked). */
     running: boolean;
+    /** Ollama is off, and its address is this computer: the app can start it. */
+    startable?: boolean;
     /** Installed Ollama models that can chat, hosted ones left out. */
     installed: string[];
     visionModel: string | null;
@@ -38,6 +40,8 @@ export interface OnDeviceDeps {
         set(key: 'onDeviceOnly' | 'onDeviceReplaced', value: any): boolean;
     };
     answers(): Promise<OnDeviceAnswerFacts>;
+    /** Starts Ollama and waits for it. False when it is not installed or does not come up. */
+    startOllama(): Promise<boolean>;
     speech(): { provider: string; name: string; staysHere: boolean; ready: boolean; localModel: string | null };
     search(): { location: 'on-device' | 'cloud' | 'unknown'; name: string | null };
     /** The MCP server or the local API is on: other programs on this computer can read meetings. */
@@ -117,6 +121,7 @@ export class OnDeviceMode {
             if (!facts.installed.includes(name) || isOllamaCloudModel(name)) return { success: false, error: 'not_available' };
             return this.replace('model', this.deps.model, `ollama-${name}`);
         }
+        if (id === 'start-ollama') return await this.deps.startOllama() ? { success: true } : { success: false, error: 'ollama_not_started' };
         if (id === 'use-local-speech') {
             if (!this.deps.speech().localModel) return { success: false, error: 'not_available' };
             return this.replace('speech', this.deps.provider, 'local-whisper');
@@ -160,6 +165,8 @@ export class OnDeviceMode {
         else if (facts.kind === 'ollama' && !usable) answers.state = 'model_missing';
         answers.ok = answers.state === 'ok';
         if (!answers.ok && suggested) answers.fix = { id: 'use-model', name: suggested };
+        // Installed models are only listed while it runs: without this step there is none to choose.
+        else if (!answers.ok && facts.startable) answers.fix = { id: 'start-ollama', name: 'Ollama' };
 
         const heard = this.deps.speech();
         const speech: OnDeviceItem = { area: 'speech', ok: true, state: 'ok', name: heard.name };

@@ -266,7 +266,7 @@ export function filterOpenAIModels(models: any[]): ProviderModel[] {
     // `*-deep-research`), which 400 on /chat/completions. Each one listed here
     // would sit in the picker and fail the turn it is picked for.
     const excludePatterns = [
-        'embedding', 'whisper', 'tts', 'dall-e', 'realtime', 'audio', 'transcribe',
+        'embedding', 'whisper', 'tts', 'dall-e', 'realtime', 'gpt-live', 'audio', 'transcribe',
         'image', 'search', 'deep-research', 'codex', 'computer-use',
         'babbage', 'davinci', 'moderation', 'canary', 'instruct',
     ];

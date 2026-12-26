@@ -33,6 +33,7 @@ describe('OpenAI Model Filtering', () => {
       { id: 'gpt-image-1' }, { id: 'chatgpt-image-latest' }, { id: 'dall-e-3' },
       { id: 'gpt-4o-transcribe' }, { id: 'gpt-4o-mini-transcribe' }, { id: 'whisper-1' },
       { id: 'tts-1' }, { id: 'gpt-4o-mini-tts' }, { id: 'gpt-4o-realtime-preview' }, { id: 'gpt-4o-audio-preview' },
+      { id: 'gpt-live-1' }, { id: 'gpt-live-1.2' }, { id: 'gpt-live-transcribe' },
       { id: 'gpt-4o-search-preview' }, { id: 'text-embedding-3-small' }, { id: 'omni-moderation-latest' },
       { id: 'computer-use-preview' }, { id: 'babbage-002' }, { id: 'gpt-3.5-turbo-instruct' },
       // Responses-only: 400 on /chat/completions.

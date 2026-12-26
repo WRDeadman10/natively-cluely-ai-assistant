@@ -442,6 +442,7 @@ describe('the switch', () => {
       dir,
       settings: { get: (k) => s.saved[k], set: (k, v) => { if (s.failSave) return false; s.saved[k] = v; return true; } },
       answers: async () => s.facts,
+      startOllama: async () => { s.starts = (s.starts ?? 0) + 1; if (!s.ollamaStarts) return false; s.facts = { ...s.facts, running: true, startable: false, installed: ['qwen3.5:9b'] }; return true; },
       speech: () => ({ provider: s.provider, name: s.provider, staysHere: s.provider === 'local-whisper', ready: true, localModel: 'Xenova/whisper-small' }),
       search: () => ({ location: 'on-device', name: 'e5' }),
       localProgramsMayRead: () => false,
@@ -451,6 +452,21 @@ describe('the switch', () => {
     });
     return s;
   }
+  test('Ollama off after a restart: the card starts it, and only then is there a model to choose', async () => {
+    const s = setup();
+    const answers = async () => (await s.mode.status()).items[0];
+    s.facts = { ...FACTS, running: false, startable: true, installed: [] };
+    assert.deepEqual((await answers()).fix, { id: 'start-ollama', name: 'Ollama' }, 'it said "choose an Ollama model" with none listed');
+    assert.deepEqual(await s.mode.applyFix('start-ollama', ''), { success: false, error: 'ollama_not_started' });
+    s.ollamaStarts = true;
+    assert.deepEqual(await s.mode.applyFix('start-ollama', ''), { success: true });
+    assert.deepEqual((await answers()).fix, { id: 'use-model', name: 'qwen3.5:9b' });
+    s.facts = { ...FACTS, kind: 'ollama', staysHere: true, model: 'qwen3.5:9b', running: false, startable: true, installed: [] };
+    assert.deepEqual([(await answers()).state, (await answers()).fix.id], ['ollama_down', 'start-ollama']);
+    s.facts = { ...FACTS, running: false, installed: [] };
+    assert.equal((await answers()).fix, undefined, 'an Ollama on another computer cannot be started from here');
+  });
+
   test('on survives a restart and a damaged settings file; off is off', async () => {
     const s = setup();
     s.mode.start();

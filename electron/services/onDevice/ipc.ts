@@ -32,6 +32,15 @@ export const registerOnDeviceIpc: RegisterFeature = (appState, safeHandle) => {
         dir: app.getPath('userData'),
         settings: { get: (key) => settings.get(key), set: (key, value) => settings.set(key, value) },
         answers: () => llm().onDeviceFacts(),
+        startOllama: async () => {
+            const { OllamaManager } = require('../OllamaManager') as typeof import('../OllamaManager');
+            await OllamaManager.getInstance().ensureRunning({ reason: 'user-action', selectedModel: llm().getCurrentModel(), url: process.env.OLLAMA_URL });
+            for (let i = 0; i < 24; i++) {
+                if (await llm().isOllamaReachable()) return true;
+                await new Promise((resolve) => setTimeout(resolve, 500));
+            }
+            return false;
+        },
         speech: () => {
             const provider = credentials.getSttProvider();
             const localModel = localSpeechModel();

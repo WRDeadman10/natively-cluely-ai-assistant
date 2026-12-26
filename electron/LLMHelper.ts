@@ -1871,10 +1871,11 @@ export class LLMHelper {
     const here = isLoopbackUrl(this.ollamaUrl);
     const running = here && await this.isOllamaReachable();
     const installed = running ? (await this.getOllamaGenerationModels()).filter((m) => !isOllamaCloudModel(m)) : [];
-    if (!this.useOllama) return { kind: 'cloud', model, staysHere: false, running, installed, visionModel: null };
+    const startable = here && !running;
+    if (!this.useOllama) return { kind: 'cloud', model, staysHere: false, running, startable, installed, visionModel: null };
     const visionModel = running ? await this.refreshOllamaVisionModel() : null;
     return {
-      kind: 'ollama', model, installed, running,
+      kind: 'ollama', model, installed, running, startable,
       staysHere: here && !(running && await this.ollamaModelIsHosted(this.ollamaModel)) && !isOllamaCloudModel(this.ollamaModel),
       visionModel: visionModel && !isOllamaCloudModel(visionModel) ? visionModel : null,
     };
